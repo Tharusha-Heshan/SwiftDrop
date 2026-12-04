@@ -129,6 +129,9 @@ public class NotificationPublisherService {
         Map<String, Object> metadata = new HashMap<>();
         if (destPhone != null) metadata.put("destinationPhone", destPhone);
         if (destName != null) metadata.put("destinationName", destName);
+        if (delivery.getRecipientEmail() != null && !delivery.getRecipientEmail().isBlank()) {
+            metadata.put("recipientEmail", delivery.getRecipientEmail());
+        }
 
         DeliveryStatusChangedEvent payload = new DeliveryStatusChangedEvent(
                 delivery.getId(),

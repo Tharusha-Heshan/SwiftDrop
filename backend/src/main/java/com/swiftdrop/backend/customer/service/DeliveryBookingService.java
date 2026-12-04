@@ -56,6 +56,7 @@ public class DeliveryBookingService {
 
         Delivery delivery = new Delivery(customer, uniqueTrackingNumber(), codes.newPublicTrackingToken(), request.deliveryType());
         delivery.setSpecialInstructions(CustomerService.blankToNull(request.specialInstructions()));
+        delivery.setRecipientEmail(request.recipientEmail());
         delivery.setEstimatedFee(pricing.estimate(request).totalFee());
         delivery.setEstimatedDeliveryDate(estimatedDeliveryDate(request.deliveryType()));
         delivery.setAddress(toDeliveryAddress(AddressType.PICKUP, request.pickup()));
