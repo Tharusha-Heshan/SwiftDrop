@@ -2,6 +2,7 @@ package com.swiftdrop.backend.customer.dto;
 
 import com.swiftdrop.backend.customer.entity.DeliveryType;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -17,5 +18,17 @@ public record CreateDeliveryRequest(
         @NotNull @Valid DeliveryAddressRequest pickup,
         @NotNull @Valid DeliveryAddressRequest destination,
         @NotEmpty @Size(max = 20) List<@NotNull @Valid ParcelRequest> parcels,
-        @Size(max = 500) String specialInstructions) {
+        @Size(max = 500) String specialInstructions,
+        /** Optional: the recipient gets email updates about the parcel (order placed, out for delivery, delivered). */
+        @Email @Size(max = 254) String recipientEmail) {
+
+    public CreateDeliveryRequest {
+        recipientEmail = recipientEmail == null || recipientEmail.isBlank() ? null : recipientEmail.strip();
+    }
+
+    /** A booking without a recipient email. */
+    public CreateDeliveryRequest(DeliveryType deliveryType, DeliveryAddressRequest pickup, DeliveryAddressRequest destination,
+                                 List<ParcelRequest> parcels, String specialInstructions) {
+        this(deliveryType, pickup, destination, parcels, specialInstructions, null);
+    }
 }
