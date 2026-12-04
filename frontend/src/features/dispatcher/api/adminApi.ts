@@ -488,14 +488,14 @@ export async function provisionApprovedCourierProfile(
   const assignedZone = (profile?.assignedZone ?? application.preferredZone).trim();
 
   if (!userId) {
-    const msg = 'Role approved, but user ID was missing. Add their profile manually on the Couriers page.';
+    const msg = 'Role approved, but user ID was missing. Use "Add to Couriers" on the Courier Approvals page once it is fixed.';
     if (throwOnFailure) throw new DispatchError(msg);
     return { provisioned: false, warning: msg };
   }
   if (!phone) {
     const msg = 'Enter a phone number to add this courier to the Couriers list.';
     if (throwOnFailure) throw new DispatchError(msg);
-    return { provisioned: false, warning: 'Role approved. Add their phone and vehicle on the Couriers page to enable dispatch.' };
+    return { provisioned: false, warning: 'Role approved. Use "Add to Couriers" on the Courier Approvals page to enable dispatch.' };
   }
 
   let provisioned = false;

@@ -74,7 +74,7 @@ export function CourierWorkloadsPage({ preview }: { preview: boolean }) {
         {data?.length === 0 && (
           <EmptyState icon="truck" title={availability ? 'No couriers with this availability' : 'No couriers yet'}
             action={availability && <button className={styles.secondaryButton} type="button" onClick={() => setAvailability('')}>Show all couriers</button>}>
-            {availability ? 'Pick another availability to see more couriers.' : 'Add courier profiles on the Couriers page.'}
+            {availability ? 'Pick another availability to see more couriers.' : 'Approve couriers on the Courier Approvals page.'}
           </EmptyState>
         )}
       </div>

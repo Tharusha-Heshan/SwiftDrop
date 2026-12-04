@@ -9,7 +9,7 @@ const KEYWORDS: Partial<Record<DispatcherPageId, string>> = {
   admin: 'home dashboard summary',
   users: 'accounts people roles block admin',
   merchants: 'business shops applications approve reject',
-  couriers: 'drivers riders vehicles phone availability',
+  'courier-approvals': 'couriers drivers riders vehicles phone applications approve reject',
   zones: 'districts areas regions',
   pricing: 'rates fees money tariff quote',
   reports: 'statistics charts success failure',
