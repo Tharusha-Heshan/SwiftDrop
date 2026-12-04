@@ -8,7 +8,6 @@ import { AdminOverviewPage } from './pages/AdminOverviewPage';
 import { AllDeliveriesPage } from './pages/AllDeliveriesPage';
 import { CourierApprovalsPage } from './pages/CourierApprovalsPage';
 import { CourierWorkloadsPage } from './pages/CourierWorkloadsPage';
-import { CouriersPage } from './pages/CouriersPage';
 import { DeliveryZonesPage } from './pages/DeliveryZonesPage';
 import { FailedDeliveriesPage } from './pages/FailedDeliveriesPage';
 import { MerchantApprovalsPage } from './pages/MerchantApprovalsPage';
@@ -31,7 +30,6 @@ function DispatcherPortal({ route, claims }: { route: DispatcherRoute; claims?: 
       case 'users': return <UsersRolesPage />;
       case 'merchants': return <MerchantApprovalsPage />;
       case 'courier-approvals': return <CourierApprovalsPage />;
-      case 'couriers': return <CouriersPage />;
       case 'zones': return <DeliveryZonesPage />;
       case 'pricing': return <PricingPage />;
       case 'reports': return <ReportsPage />;
