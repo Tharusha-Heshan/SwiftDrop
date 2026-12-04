@@ -8,6 +8,7 @@ import { listCourierApplications, listMerchantApplications } from '../api/adminA
 import { dispatcherPages, dispatcherPath, dispatcherSections, type DispatcherPageId } from '../dispatcherRoutes';
 import { useLiveCounts } from '../lib/useLiveCounts';
 import { useTableLabels } from '../lib/useTableLabels';
+import { NotificationBell } from '../../notification/components/NotificationBell';
 import { CommandPalette } from './CommandPalette';
 import { DispatcherIcon } from './DispatcherIcon';
 import { DispatcherLink } from './DispatcherLink';
@@ -194,6 +195,11 @@ export function DispatcherLayout({ page, preview, name, children }: DispatcherLa
       </aside>
 
       <main ref={mainRef} id="admin-main" tabIndex={-1} className={styles.main}>
+        {!preview && (
+          <div className={styles.mainBar}>
+            <NotificationBell onViewAll={() => navigate(dispatcherPath('notifications', false))} />
+          </div>
+        )}
         {usingSampleData() && (
           <p className={styles.notice} role="note">
             <DispatcherIcon name="alert" size={16} />

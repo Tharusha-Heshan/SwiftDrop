@@ -109,7 +109,9 @@ export const STATUS_LABELS: Record<DeliveryStatus, string> = {
 // Customer booking and delivery contracts mirror existing Spring Boot endpoints.
 export interface DeliveryAddressInput { contactName: string; contactPhone: string; street: string; city: string; district: string; postalCode: string }
 export interface ParcelInput { description: string; weightKg: number; lengthCm: number; widthCm: number; heightCm: number; declaredValue?: number }
-export interface BookingInput { deliveryType: DeliveryType; pickup: DeliveryAddressInput; destination: DeliveryAddressInput; parcels: ParcelInput[]; specialInstructions?: string }
+export interface BookingInput { deliveryType: DeliveryType; pickup: DeliveryAddressInput; destination: DeliveryAddressInput; parcels: ParcelInput[]; specialInstructions?: string;
+  /** Optional: the recipient gets email updates (order placed, out for delivery, delivered). */
+  recipientEmail?: string }
 /**
  * distanceKm: the Google Maps road distance; null when it couldn't be found and the district base was used.
  * routeFrom / routeTo: the addresses exactly as Google Maps was asked, to check the route.

@@ -1,6 +1,7 @@
-import { routes } from '../../../app/router';
+import { navigate, routes } from '../../../app/router';
 import { areasFor } from '../../auth/lib/areas';
 import type { AccessClaims } from '../../auth/lib/session';
+import { NotificationBell } from '../../notification/components/NotificationBell';
 import { merchantPath } from '../merchantRoutes';
 import { MerchantIcon } from './MerchantIcon';
 import { MerchantLink } from './MerchantLink';
@@ -22,6 +23,7 @@ export function MerchantHeader({ claims, name, title, preview, onSignOut }: Merc
     <header className={styles.header}>
       <h1>{title}</h1>
       <div className={styles.toolbar}>
+        {!preview && <NotificationBell onViewAll={() => navigate(merchantPath('notifications', false))} />}
         <MerchantLink className={styles.create} href={merchantPath('create-order', preview)}>
           <MerchantIcon name="plus" size={18} /> Create Order
         </MerchantLink>

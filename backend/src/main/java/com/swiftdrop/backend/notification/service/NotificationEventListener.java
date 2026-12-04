@@ -20,6 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import org.springframework.web.util.HtmlUtils;
 
 @Service
 public class NotificationEventListener {
@@ -36,6 +39,8 @@ public class NotificationEventListener {
     private final CustomerDeliveryRepository deliveries;
 
     private final TrackingLinks trackingLinks;
+    /** In-app messages (notification bell); null in unit tests that only check email/SMS. */
+    private final InAppNotificationService inApp;
 
     @org.springframework.beans.factory.annotation.Autowired
     public NotificationEventListener(EmailSender emailSender,
@@ -46,7 +51,8 @@ public class NotificationEventListener {
                                    WebhookDispatcherService webhookDispatcher,
                                    ObjectMapper objectMapper,
                                    CustomerDeliveryRepository deliveries,
-                                   TrackingLinks trackingLinks) {
+                                   TrackingLinks trackingLinks,
+                                   InAppNotificationService inApp) {
         this.emailSender = emailSender;
         this.smsSender = smsSender;
         this.templateRenderer = templateRenderer;
@@ -56,6 +62,7 @@ public class NotificationEventListener {
         this.objectMapper = objectMapper;
         this.deliveries = deliveries;
         this.trackingLinks = trackingLinks;
+        this.inApp = inApp;
     }
 
     /** Constructor for testing without delivery repository (links point to the local website) */
@@ -67,7 +74,7 @@ public class NotificationEventListener {
                                    WebhookDispatcherService webhookDispatcher,
                                    ObjectMapper objectMapper) {
         this(emailSender, smsSender, templateRenderer, templateRepository, logRepository, webhookDispatcher, objectMapper,
-                null, new TrackingLinks("http://localhost:5173"));
+                null, new TrackingLinks("http://localhost:5173"), null);
     }
 
     @RabbitListener(queues = RabbitMqConfig.QUEUE_DELIVERY_NOTIFICATIONS)
@@ -98,10 +105,17 @@ public class NotificationEventListener {
             sendCustomerSms(event, vars, delivery);
         }
 
-        // 2b. Notify Recipient via SMS if destination contact phone differs from customer phone
-        Object destPhoneObj = event.metadata() != null ? event.metadata().get("destinationPhone") : null;
-        if (destPhoneObj instanceof String destPhone && !destPhone.isBlank() && !destPhone.equals(event.customerPhone())) {
-            sendRecipientSms(event, vars, delivery, destPhone);
+        // 2b. Notify the recipient (the person the parcel goes to) on the steps that matter to them
+        if (RECIPIENT_STATUSES.contains(upper(event.status()))) {
+            vars.put("recipientName", text(metadata(event, "destinationName"), "there"));
+            String destPhone = metadata(event, "destinationPhone");
+            if (destPhone != null && !destPhone.isBlank() && !destPhone.equals(event.customerPhone())) {
+                sendRecipientSms(event, vars, delivery, destPhone);
+            }
+            String recipientEmail = metadata(event, "recipientEmail");
+            if (recipientEmail != null && !recipientEmail.isBlank() && !recipientEmail.equalsIgnoreCase(event.customerEmail())) {
+                sendRecipientEmail(event, vars, delivery, recipientEmail);
+            }
         }
 
         // 3. Trigger Merchant Webhook if associated with a merchant
@@ -113,6 +127,9 @@ public class NotificationEventListener {
                 log.error("Failed to serialize webhook payload for delivery {}", event.deliveryId(), e);
             }
         }
+
+        // 4. In-app messages (notification bell) for the customer, the merchant and, when action is needed, staff
+        notifyInAppOfStatus(event, delivery);
     }
 
     @RabbitListener(queues = RabbitMqConfig.QUEUE_COURIER_ASSIGNMENTS)
@@ -184,6 +201,64 @@ public class NotificationEventListener {
                 }
                 logRepository.save(custLog);
             }
+        }
+
+        notifyInAppOfAssignment(event, delivery);
+    }
+
+    /** In-app messages for a status change: the booking's owner (customer or merchant) and, if needed, staff. */
+    private void notifyInAppOfStatus(DeliveryStatusChangedEvent event, Delivery delivery) {
+        if (inApp == null || event.status() == null) return;
+        String status = event.status().toUpperCase();
+        String trk = event.trackingNumber();
+        String courier = event.courierName() != null && !event.courierName().isBlank() ? event.courierName() : "Your courier";
+        String reason = event.description() != null && !event.description().isBlank() ? " (" + event.description() + ")" : "";
+
+        String title;
+        String message;
+        switch (status) {
+            case "CONFIRMED" -> { title = "Booking confirmed"; message = "Parcel " + trk + " is confirmed. We are assigning a courier."; }
+            case "PICKED_UP" -> { title = "Parcel picked up"; message = courier + " picked up parcel " + trk + "."; }
+            case "IN_TRANSIT" -> { title = "Parcel in transit"; message = "Parcel " + trk + " is on the way."; }
+            case "OUT_FOR_DELIVERY" -> { title = "Out for delivery"; message = courier + " is delivering parcel " + trk + " today."; }
+            case "DELIVERED" -> { title = "Parcel delivered"; message = "Parcel " + trk + " was delivered successfully."; }
+            case "FAILED" -> { title = "Delivery attempt failed"; message = "We could not deliver parcel " + trk + reason + ". We will try again."; }
+            case "CANCELLED" -> { title = "Booking cancelled"; message = "Booking " + trk + " was cancelled."; }
+            default -> { title = "Delivery update"; message = "Parcel " + trk + " is now " + status.replace('_', ' ').toLowerCase() + "."; }
+        }
+
+        if (delivery != null && delivery.getCustomer() != null && delivery.getCustomer().getUser() != null) {
+            inApp.notifyUser(delivery.getCustomer().getUser().getId(), event.deliveryId(), trk, status, title, message);
+        }
+        inApp.notifyMerchant(event.merchantId(), event.deliveryId(), trk, status, title, message);
+
+        if ("CONFIRMED".equals(status)) {
+            inApp.notifyStaff(event.deliveryId(), trk, status, "New parcel to assign",
+                    "Parcel " + trk + " is confirmed and waiting for a courier.");
+        } else if ("FAILED".equals(status)) {
+            inApp.notifyStaff(event.deliveryId(), trk, status, "Delivery failed",
+                    "Parcel " + trk + " failed delivery" + reason + ". Retry or reassign it.");
+        }
+    }
+
+    /** In-app messages for a new assignment: the courier, and the booking's customer or merchant. */
+    private void notifyInAppOfAssignment(CourierAssignedEvent event, Delivery delivery) {
+        if (inApp == null) return;
+        String trk = event.trackingNumber();
+        String destination = event.destinationAddress() != null && !event.destinationAddress().isBlank()
+                ? " to " + event.destinationAddress() : "";
+        inApp.notifyCourier(event.courierId(), event.deliveryId(), trk, "COURIER_ASSIGNED",
+                "New delivery assigned", "Parcel " + trk + destination + " was assigned to you.");
+
+        String courier = event.courierName() != null && !event.courierName().isBlank() ? event.courierName() : "A courier";
+        String message = courier + " will collect parcel " + trk + ".";
+        if (delivery != null && delivery.getCustomer() != null && delivery.getCustomer().getUser() != null) {
+            inApp.notifyUser(delivery.getCustomer().getUser().getId(), event.deliveryId(), trk, "COURIER_ASSIGNED",
+                    "Courier assigned", message);
+        }
+        if (delivery != null) {
+            inApp.notifyMerchant(delivery.getMerchantId(), event.deliveryId(), trk, "COURIER_ASSIGNED",
+                    "Courier assigned", message);
         }
     }
 
@@ -257,16 +332,92 @@ public class NotificationEventListener {
         logRepository.save(logEntry);
     }
 
+    /** Statuses the recipient hears about: the order was placed, it arrives today, it arrived, the attempt failed. */
+    private static final Set<String> RECIPIENT_STATUSES = Set.of("CONFIRMED", "OUT_FOR_DELIVERY", "DELIVERED", "FAILED");
+
+    private static String metadata(DeliveryStatusChangedEvent event, String key) {
+        Object value = event.metadata() != null ? event.metadata().get(key) : null;
+        return value instanceof String s ? s : null;
+    }
+
+    private static String upper(String value) {
+        return value == null ? "" : value.toUpperCase();
+    }
+
+    private static String text(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value.trim();
+    }
+
+    private static String escape(String value) {
+        return value == null ? "" : HtmlUtils.htmlEscape(value);
+    }
+
+    /** Email to the recipient, in their words ("a parcel is on its way to you"), never the sender's template. */
+    private void sendRecipientEmail(DeliveryStatusChangedEvent event, Map<String, Object> vars, Delivery delivery, String recipientEmail) {
+        String status = upper(event.status());
+        String trk = event.trackingNumber();
+        String sender = escape(Objects.toString(vars.get("customerName"), "the sender"));
+        String courier = escape(Objects.toString(vars.get("courierName"), "our courier"));
+        String subject;
+        String headline;
+        String message;
+        String color = "#0f172a";
+        switch (status) {
+            case "CONFIRMED" -> {
+                subject = "SwiftDrop: A parcel is on its way to you (#" + trk + ")";
+                headline = "A parcel is coming your way!";
+                message = "<b>" + sender + "</b> has sent you a parcel with SwiftDrop. We will let you know when it is out for delivery.";
+            }
+            case "OUT_FOR_DELIVERY" -> {
+                subject = "SwiftDrop: Your parcel #" + trk + " arrives today";
+                headline = "Arriving today";
+                color = "#2563eb";
+                message = "Courier <b>" + courier + "</b> is delivering your parcel today. Please be available at the delivery address.";
+            }
+            case "DELIVERED" -> {
+                subject = "SwiftDrop: Your parcel #" + trk + " was delivered";
+                headline = "Parcel delivered!";
+                color = "#16a34a";
+                message = "Your parcel from <b>" + sender + "</b> has been delivered. Enjoy!";
+            }
+            default -> {
+                subject = "SwiftDrop: We could not deliver parcel #" + trk;
+                headline = "Delivery attempt failed";
+                color = "#dc2626";
+                message = "We tried to deliver your parcel but could not complete the delivery. We will try again soon.";
+            }
+        }
+        String body = String.format("""
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
+              <h2 style="color: %s; margin-top: 0;">%s</h2>
+              <p>Hello <b>%s</b>,</p>
+              <p>%s</p>
+              <div style="background: #f8fafc; padding: 16px; border-radius: 6px; margin: 20px 0;">
+                <p style="margin: 0; color: #64748b; font-size: 13px;">Tracking Number</p>
+                <p style="margin: 4px 0 0; font-size: 18px; font-weight: bold; color: #0f172a;">%s</p>
+              </div>
+              <p><a href="%s" style="display: inline-block; padding: 12px 24px; background: %s; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Track your parcel</a></p>
+              <p style="color: #94a3b8; font-size: 12px; margin-top: 30px;">You are receiving this because a parcel is being sent to you with SwiftDrop.</p>
+            </div>
+            """, color, headline, escape(Objects.toString(vars.get("recipientName"), "there")), message, escape(trk),
+                Objects.toString(vars.get("trackingUrl"), "#"), color);
+
+        NotificationLog logEntry = new NotificationLog(delivery, recipientEmail, RecipientRole.CUSTOMER,
+                NotificationChannel.EMAIL, event.status(), subject, body);
+        logRepository.save(logEntry);
+        try {
+            emailSender.send(recipientEmail, subject, body);
+            logEntry.markSent(Instant.now());
+        } catch (Exception ex) {
+            log.error("Failed to send recipient email for delivery {}: {}", event.deliveryId(), ex.getMessage());
+            logEntry.markFailed(ex.getMessage());
+        }
+        logRepository.save(logEntry);
+    }
+
     private void sendRecipientSms(DeliveryStatusChangedEvent event, Map<String, Object> vars, Delivery delivery, String recipientPhone) {
-        String defaultSms = resolveDefaultRecipientSms(event, vars);
-
-        NotificationTemplate template = templateRepository
-                .findByEventTypeAndChannelAndActiveTrue(event.status(), NotificationChannel.SMS)
-                .orElse(null);
-
-        String message = template != null
-                ? templateRenderer.render(template.getBodyTemplate(), vars)
-                : defaultSms;
+        // Recipient wording only: the saved SMS templates speak to the sender ("your booking is confirmed")
+        String message = resolveDefaultRecipientSms(event, vars);
 
         NotificationLog logEntry = new NotificationLog(
                 delivery,

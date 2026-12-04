@@ -16,6 +16,7 @@ import { PricingPage } from './pages/PricingPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { UnassignedParcelsPage } from './pages/UnassignedParcelsPage';
 import { UsersRolesPage } from './pages/UsersRolesPage';
+import { NotificationsAdminPage } from './pages/NotificationsAdminPage';
 
 function DispatcherPortal({ route, claims }: { route: DispatcherRoute; claims?: AccessClaims }) {
   const { page, preview } = route;
@@ -38,6 +39,7 @@ function DispatcherPortal({ route, claims }: { route: DispatcherRoute; claims?: 
       case 'deliveries': return <AllDeliveriesPage preview={preview} />;
       case 'workloads': return <CourierWorkloadsPage preview={preview} />;
       case 'failed': return <FailedDeliveriesPage preview={preview} />;
+      case 'notifications': return <NotificationsAdminPage preview={preview} />;
     }
   }
 

@@ -190,6 +190,49 @@ class NotificationSystemTest {
     }
 
     @Test
+    void placedOrderEmailsAndTextsTheRecipientInTheirOwnWords() {
+        // A merchant order being confirmed: the sender is the merchant, the parcel goes to Nimali
+        DeliveryStatusChangedEvent event = new DeliveryStatusChangedEvent(
+                7L, "SD-777", "token-xyz", "CONFIRMED", "Booking confirmed by merchant", null,
+                "Kandy Crafts", "shop@example.com", "+94770000001", null, null, 3L, Instant.now(),
+                Map.of("destinationPhone", "+94779876543", "destinationName", "Nimali",
+                        "recipientEmail", "nimali@example.com"));
+        // The saved SMS template speaks to the sender: the recipient must not get it
+        when(templateRepository.findByEventTypeAndChannelAndActiveTrue(any(), any())).thenAnswer(call ->
+                call.getArgument(1) == NotificationChannel.SMS
+                        ? Optional.of(new NotificationTemplate("CONFIRMED", NotificationChannel.SMS, null,
+                                "SwiftDrop: Booking confirmed for parcel #{{trackingNumber}}."))
+                        : Optional.empty());
+
+        listener.handleDeliveryStatusChanged(event);
+
+        verify(emailSender).send(eq("shop@example.com"), anyString(), anyString());
+        ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(emailSender).send(eq("nimali@example.com"), subject.capture(), body.capture());
+        assertTrue(subject.getValue().contains("on its way to you"));
+        assertTrue(body.getValue().contains("Nimali") && body.getValue().contains("Kandy Crafts"));
+
+        ArgumentCaptor<String> sms = ArgumentCaptor.forClass(String.class);
+        verify(smsSender).send(eq("+94779876543"), sms.capture());
+        assertTrue(sms.getValue().contains("on its way to you from Kandy Crafts"), sms.getValue());
+    }
+
+    @Test
+    void theRecipientHearsNothingWhileTheOrderIsStillPending() {
+        DeliveryStatusChangedEvent event = new DeliveryStatusChangedEvent(
+                7L, "SD-777", "token-xyz", "PENDING", "Delivery booked by merchant", null,
+                "Kandy Crafts", "shop@example.com", "+94770000001", null, null, 3L, Instant.now(),
+                Map.of("destinationPhone", "+94779876543", "recipientEmail", "nimali@example.com"));
+        when(templateRepository.findByEventTypeAndChannelAndActiveTrue(any(), any())).thenReturn(Optional.empty());
+
+        listener.handleDeliveryStatusChanged(event);
+
+        verify(emailSender, never()).send(eq("nimali@example.com"), anyString(), anyString());
+        verify(smsSender, never()).send(eq("+94779876543"), anyString());
+    }
+
+    @Test
     void templateInitializerSeedsMissingTemplates() {
         when(templateRepository.findByEventTypeAndChannelAndActiveTrue(any(), any()))
                 .thenReturn(Optional.empty());

@@ -205,6 +205,8 @@
 /* ---------- Main ---------- */
 .main { min-width: 0; padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 4vw, 3.25rem) 3.5rem; }
 .pageBody { animation: rise 0.6s var(--ease) both; }
+/* Notification bell, top right of every admin page */
+.mainBar { display: flex; justify-content: flex-end; margin-block-end: 0.5rem; position: relative; z-index: 20; }
 @keyframes rise {
   from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: none; }

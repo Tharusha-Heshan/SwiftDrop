@@ -17,6 +17,7 @@ export const dispatcherPages = [
   { id: 'deliveries', title: 'All Deliveries', icon: 'box', section: 'Dispatch' },
   { id: 'workloads', title: 'Courier Workloads', icon: 'assign', section: 'Dispatch' },
   { id: 'failed', title: 'Failed Deliveries', icon: 'alert', section: 'Dispatch' },
+  { id: 'notifications', title: 'Notifications', icon: 'bell', section: 'Dispatch' },
 ] as const satisfies readonly { id: string; title: string; icon: DispatcherIconName; section: 'Admin' | 'Dispatch' }[];
 
 export type DispatcherPage = (typeof dispatcherPages)[number];

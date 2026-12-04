@@ -56,6 +56,7 @@ public class DeliveryBookingService {
 
         Delivery delivery = new Delivery(customer, uniqueTrackingNumber(), codes.newPublicTrackingToken(), request.deliveryType());
         delivery.setSpecialInstructions(CustomerService.blankToNull(request.specialInstructions()));
+        delivery.setRecipientEmail(request.recipientEmail());
         delivery.setEstimatedFee(pricing.estimate(request).totalFee());
         delivery.setEstimatedDeliveryDate(estimatedDeliveryDate(request.deliveryType()));
         delivery.setAddress(toDeliveryAddress(AddressType.PICKUP, request.pickup()));
@@ -64,7 +65,9 @@ public class DeliveryBookingService {
         delivery.addTrackingEvent(new TrackingEvent(DeliveryStatus.PENDING, "Booking created, awaiting confirmation",
                 null, clock.instant(), customer.getUser()));
 
-        return DeliveryDetailsResponse.from(deliveries.save(delivery));
+        Delivery saved = deliveries.save(delivery);
+        events.publishEvent(new CustomerDeliveryBooked(saved.getId(), saved.getTrackingNumber()));
+        return DeliveryDetailsResponse.from(saved);
     }
 
     /** Review and Confirmation: only the booking's own customer, and only while it is still PENDING. */
