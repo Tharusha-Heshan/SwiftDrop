@@ -6,6 +6,7 @@ import com.swiftdrop.backend.courier.dto.CourierDeliverySummaryResponse;
 import com.swiftdrop.backend.courier.dto.CourierProfileProvisionRequest;
 import com.swiftdrop.backend.courier.dto.CourierProfileResponse;
 import com.swiftdrop.backend.courier.dto.CourierStatusUpdateRequest;
+import com.swiftdrop.backend.courier.dto.CourierZoneRequest;
 import com.swiftdrop.backend.courier.dto.DeliveryConfirmationRequest;
 import com.swiftdrop.backend.courier.dto.DeliveryFailureRequest;
 import com.swiftdrop.backend.courier.service.CourierService;
@@ -74,14 +75,29 @@ public class CourierController {
         return courierService.provisionOperationalProfile(courierId, request);
     }
 
+    /** Every courier profile with its zone (Courier Workloads and the assign dialog show it). */
+    @GetMapping("/profiles")
+    @PreAuthorize("hasAnyRole('DISPATCHER', 'ADMIN') or hasAuthority('delivery:assign')")
+    public List<CourierProfileResponse> listProfiles() {
+        return courierService.listProfiles();
+    }
+
+    /** Moves an existing courier to another zone, or makes them Unassigned ({@code "zoneId": null}). */
+    @RequestMapping(value = "/{courierId}/zone", method = {RequestMethod.PUT, RequestMethod.PATCH})
+    @PreAuthorize("hasAnyRole('DISPATCHER', 'ADMIN') or hasAuthority('delivery:assign')")
+    public CourierProfileResponse changeZone(@PathVariable java.util.UUID courierId,
+                                             @RequestBody CourierZoneRequest request) {
+        return courierService.changeZone(courierId, request.zoneId());
+    }
+
     /**
      * Lists active, eligible couriers optionally filtered by zone.
      * Accessible exclusively by Dispatcher and Admin roles for assignment routing.
      */
     @GetMapping("/eligible")
     @PreAuthorize("hasAnyRole('DISPATCHER', 'ADMIN') or hasAuthority('delivery:assign')")
-    public List<CourierProfileResponse> getEligibleCouriers(@RequestParam(required = false) String zone) {
-        return courierService.getEligibleCouriers(zone);
+    public List<CourierProfileResponse> getEligibleCouriers(@RequestParam(required = false) Long zoneId) {
+        return courierService.getEligibleCouriers(zoneId);
     }
 
     /**

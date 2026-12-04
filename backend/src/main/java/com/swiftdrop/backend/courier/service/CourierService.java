@@ -23,6 +23,8 @@ import com.swiftdrop.backend.shared.dto.PageResponse;
 import com.swiftdrop.backend.customer.entity.Delivery;
 import com.swiftdrop.backend.customer.entity.DeliveryStatus;
 import com.swiftdrop.backend.customer.entity.TrackingEvent;
+import com.swiftdrop.backend.dispatcher.ZoneDirectory;
+import com.swiftdrop.backend.shared.error.ConflictException;
 import com.swiftdrop.backend.shared.error.NotFoundException;
 import com.swiftdrop.backend.identity.entity.AppUser;
 import com.swiftdrop.backend.identity.service.UserDirectory;
@@ -36,6 +38,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -52,18 +56,21 @@ public class CourierService {
     private final DeliveryProofRepository deliveryProofs;
     private final DeliveryFailureRepository deliveryFailures;
     private final UserDirectory userDirectory;
+    private final ZoneDirectory zoneDirectory;
     private final ApplicationEventPublisher events;
 
     public CourierService(CourierDeliveryRepository courierDeliveries,
                           CourierProfileRepository courierProfiles,
                           DeliveryProofRepository deliveryProofs,
                           DeliveryFailureRepository deliveryFailures,
-                          UserDirectory userDirectory, ApplicationEventPublisher events) {
+                          UserDirectory userDirectory, ZoneDirectory zoneDirectory,
+                          ApplicationEventPublisher events) {
         this.courierDeliveries = courierDeliveries;
         this.courierProfiles = courierProfiles;
         this.deliveryProofs = deliveryProofs;
         this.deliveryFailures = deliveryFailures;
         this.userDirectory = userDirectory;
+        this.zoneDirectory = zoneDirectory;
         this.events = events;
     }
 
@@ -80,7 +87,52 @@ public class CourierService {
         } catch (Exception ignored) {
             // Live directory service may be unconfigured in local or test environments
         }
-        return CourierProfileResponse.from(profile, user, email);
+        return CourierProfileResponse.from(profile, user, email, zoneOf(profile));
+    }
+
+    /** The profile's zone, or null when it has none (Unassigned). */
+    private ZoneDirectory.Zone zoneOf(CourierProfile profile) {
+        return profile == null ? null : zoneDirectory.find(profile.getZoneId()).orElse(null);
+    }
+
+    /**
+     * The zone a dispatcher picked: 400 when no zone has this id. Moving a courier into an inactive zone is refused
+     * (409); keeping a courier in a zone that was made inactive later is allowed, so their other details can still
+     * be saved.
+     */
+    private ZoneDirectory.Zone checkedZone(Long zoneId, CourierProfile profile) {
+        ZoneDirectory.Zone zone = zoneDirectory.find(zoneId)
+                .orElseThrow(() -> new IllegalArgumentException("No delivery zone has the id " + zoneId + "."));
+        boolean moving = profile == null || !zoneId.equals(profile.getZoneId());
+        if (moving && !zone.active()) {
+            throw new ConflictException("The " + zone.name() + " zone is inactive; couriers can't be assigned to it.");
+        }
+        return zone;
+    }
+
+    /** Every courier profile with its zone, for the admin screens (dispatcher or admin only). */
+    @Transactional(readOnly = true)
+    public List<CourierProfileResponse> listProfiles() {
+        Map<Long, ZoneDirectory.Zone> zones = zoneDirectory.all();
+        return courierProfiles.findAllWithUser().stream()
+                .map(p -> CourierProfileResponse.from(p, p.getUser(), null, zones.get(p.getZoneId())))
+                .toList();
+    }
+
+    /**
+     * Moves an existing courier to a zone, or makes them Unassigned ({@code zoneId} null). 404 without a courier
+     * profile; the zone rules are {@link #checkedZone}'s. Dispatcher or admin only (checked by the controller).
+     */
+    public CourierProfileResponse changeZone(UUID courierId, Long zoneId) {
+        CourierProfile profile = courierProfiles.findByUserId(courierId)
+                .orElseThrow(() -> new NotFoundException("This courier has no courier profile yet."));
+        if (zoneId == null) {
+            profile.setZone(null, null);
+        } else {
+            ZoneDirectory.Zone zone = checkedZone(zoneId, profile);
+            profile.setZone(zone.id(), zone.name());
+        }
+        return CourierProfileResponse.from(profile, profile.getUser(), null, zoneOf(profile));
     }
 
     /**
@@ -145,9 +197,8 @@ public class CourierService {
 
         // Security check: Couriers cannot self-assign operational zone or active status
         if (!isDispatcherOrAdmin) {
-            boolean attemptingZoneChange = request.assignedZone() != null
-                    && !request.assignedZone().isBlank()
-                    && (profile == null || !request.assignedZone().trim().equalsIgnoreCase(profile.getAssignedZone()));
+            boolean attemptingZoneChange = request.zoneId() != null
+                    && (profile == null || !Objects.equals(request.zoneId(), profile.getZoneId()));
             boolean attemptingActiveChange = request.active() != null
                     && (profile == null || request.active() != profile.isActive());
 
@@ -158,18 +209,19 @@ public class CourierService {
         }
 
         if (profile == null) {
-            String zone = (isDispatcherOrAdmin && request.assignedZone() != null && !request.assignedZone().isBlank())
-                    ? request.assignedZone().trim()
-                    : "Unassigned";
+            ZoneDirectory.Zone zone = (isDispatcherOrAdmin && request.zoneId() != null)
+                    ? checkedZone(request.zoneId(), null) : null;
             boolean active = (request.active() != null) ? request.active() : isDispatcherOrAdmin;
-            profile = new CourierProfile(user, request.phoneNumber().trim(), request.vehicleType().trim(), zone);
+            profile = new CourierProfile(user, request.phoneNumber().trim(), request.vehicleType().trim(),
+                    zone != null ? zone.id() : null, zone != null ? zone.name() : null);
             profile.setActive(active);
         } else {
             profile.setPhoneNumber(request.phoneNumber().trim());
             profile.setVehicleType(request.vehicleType().trim());
             if (isDispatcherOrAdmin) {
-                if (request.assignedZone() != null && !request.assignedZone().isBlank()) {
-                    profile.setAssignedZone(request.assignedZone().trim());
+                if (request.zoneId() != null) {
+                    ZoneDirectory.Zone zone = checkedZone(request.zoneId(), profile);
+                    profile.setZone(zone.id(), zone.name());
                 }
                 if (request.active() != null) {
                     profile.setActive(request.active());
@@ -183,19 +235,20 @@ public class CourierService {
             email = userDirectory.email(courierId).orElse(null);
         } catch (Exception ignored) {
         }
-        return CourierProfileResponse.from(profile, user, email);
+        return CourierProfileResponse.from(profile, user, email, zoneOf(profile));
     }
 
     /**
      * Lists active, eligible couriers optionally filtered by delivery zone.
-     * Excludes inactive users and couriers with "Unassigned" operational zones.
+     * Excludes inactive users and couriers with no zone (Unassigned).
      * Enables Dispatcher assignment workflows and operational routing.
      */
     @Transactional(readOnly = true)
-    public List<CourierProfileResponse> getEligibleCouriers(String zone) {
-        List<CourierProfile> profiles = (zone != null && !zone.isBlank())
-                ? courierProfiles.findEligibleCouriersByZone(zone.trim())
+    public List<CourierProfileResponse> getEligibleCouriers(Long zoneId) {
+        List<CourierProfile> profiles = zoneId != null
+                ? courierProfiles.findEligibleCouriersByZone(zoneId)
                 : courierProfiles.findEligibleCouriers();
+        Map<Long, ZoneDirectory.Zone> zones = zoneDirectory.all();
 
         return profiles.stream()
                 .map(p -> {
@@ -204,7 +257,7 @@ public class CourierService {
                         email = userDirectory.email(p.getUserId()).orElse(null);
                     } catch (Exception ignored) {
                     }
-                    return CourierProfileResponse.from(p, p.getUser(), email);
+                    return CourierProfileResponse.from(p, p.getUser(), email, zones.get(p.getZoneId()));
                 })
                 .toList();
     }

@@ -86,7 +86,7 @@ class CourierWorkflowIntegrationTest {
         courierB = TestPeople.saved(em, "Nimal Perera", "COURIER");
         AppUser customerUser = TestPeople.saved(em, "Ruwan Gamage", "CUSTOMER");
 
-        CourierProfile profileA = new CourierProfile(courierA, "+94771234567", "MOTORCYCLE", "Colombo 03");
+        CourierProfile profileA = new CourierProfile(courierA, "+94771234567", "MOTORCYCLE", null, null);
         em.persist(profileA);
 
         customer = new Customer(customerUser, "Ruwan", "Gamage", "ruwan@example.com", "0771239999");

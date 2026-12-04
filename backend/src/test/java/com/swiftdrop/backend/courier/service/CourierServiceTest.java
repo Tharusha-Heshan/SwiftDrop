@@ -17,6 +17,7 @@ import com.swiftdrop.backend.customer.entity.Customer;
 import com.swiftdrop.backend.customer.entity.Delivery;
 import com.swiftdrop.backend.customer.entity.DeliveryStatus;
 import com.swiftdrop.backend.customer.entity.DeliveryType;
+import com.swiftdrop.backend.dispatcher.entity.DeliveryZone;
 import com.swiftdrop.backend.shared.error.NotFoundException;
 import com.swiftdrop.backend.identity.entity.AppUser;
 import com.swiftdrop.backend.identity.entity.TestPeople;
@@ -29,6 +30,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,6 +63,8 @@ class CourierServiceTest {
     private Customer customer;
     private Delivery delivery1;
     private Delivery delivery2;
+    private DeliveryZone colombo;
+    private DeliveryZone galle;
 
     @BeforeEach
     void setUp() {
@@ -71,7 +75,12 @@ class CourierServiceTest {
         customer = new Customer(customerUser, "Nimal", "Silva", "nimal@example.com", "+94771112233");
         em.persist(customer);
 
-        CourierProfile profile1 = new CourierProfile(courier1, "+94771234567", "MOTORCYCLE", "Colombo Central");
+        colombo = new DeliveryZone("Colombo Central", "CC", Set.of("Colombo"), true);
+        galle = new DeliveryZone("Galle Fort", "GF", Set.of("Galle"), true);
+        em.persist(colombo);
+        em.persist(galle);
+
+        CourierProfile profile1 = new CourierProfile(courier1, "+94771234567", "MOTORCYCLE", colombo.getId(), colombo.getName());
         courierProfiles.save(profile1);
 
         // Delivery 1 assigned to Courier 1
@@ -276,7 +285,7 @@ class CourierServiceTest {
     @DisplayName("11. Couriers updating own profile cannot change operational zone without Dispatcher authority")
     void updateOwnProfile_rejectsZoneChangeWithoutDispatcherAuthority() {
         var unauthorizedZoneChange = new com.swiftdrop.backend.courier.dto.CourierProfileProvisionRequest(
-                "+94770009988", "MOTORCYCLE", "Galle Fort", false);
+                "+94770009988", "MOTORCYCLE", galle.getId(), false);
 
         assertThatThrownBy(() -> courierService.updateOwnProfile(courier1.getId(), unauthorizedZoneChange))
                 .isInstanceOf(org.springframework.security.access.AccessDeniedException.class)
@@ -284,7 +293,7 @@ class CourierServiceTest {
 
         // Updating phone number within current zone succeeds
         var validPhoneUpdate = new com.swiftdrop.backend.courier.dto.CourierProfileProvisionRequest(
-                "+94770009988", "MOTORCYCLE", "Colombo Central", null);
+                "+94770009988", "MOTORCYCLE", colombo.getId(), null);
         var response = courierService.updateOwnProfile(courier1.getId(), validPhoneUpdate);
         assertThat(response.phoneNumber()).isEqualTo("+94770009988");
     }
@@ -293,7 +302,7 @@ class CourierServiceTest {
     @DisplayName("12. Operational provisioning requires Dispatcher or Administrator authority")
     void provisionOperationalProfile_rejectsUnprivilegedCaller() {
         var request = new com.swiftdrop.backend.courier.dto.CourierProfileProvisionRequest(
-                "+94779998877", "VAN", "Kandy", true);
+                "+94779998877", "VAN", galle.getId(), true);
 
         // Without Dispatcher/Admin in SecurityContextHolder, provisionOperationalProfile is denied
         assertThatThrownBy(() -> courierService.provisionOperationalProfile(courier1.getId(), request))
@@ -304,9 +313,9 @@ class CourierServiceTest {
     @Test
     @DisplayName("13. Exclude inactive users and couriers with unassigned zone from eligible pool")
     void getEligibleCouriers_excludesInactiveUsersAndUnassignedZone() {
-        // Create courier with "Unassigned" zone
+        // Create courier with no zone (Unassigned)
         AppUser unassignedCourier = TestPeople.saved(em, "Unassigned Guy", "COURIER");
-        CourierProfile unassignedProfile = new CourierProfile(unassignedCourier, "+94771239999", "MOTORCYCLE", "Unassigned");
+        CourierProfile unassignedProfile = new CourierProfile(unassignedCourier, "+94771239999", "MOTORCYCLE", null, null);
         unassignedProfile.setActive(true);
         courierProfiles.save(unassignedProfile);
 
@@ -317,7 +326,7 @@ class CourierServiceTest {
                 .executeUpdate();
         em.clear();
         AppUser reloaded = em.find(AppUser.class, inactiveCourier.getId());
-        CourierProfile inactiveProfile = new CourierProfile(reloaded, "+94771238888", "MOTORCYCLE", "Colombo Central");
+        CourierProfile inactiveProfile = new CourierProfile(reloaded, "+94771238888", "MOTORCYCLE", colombo.getId(), colombo.getName());
         inactiveProfile.setActive(true);
         courierProfiles.save(inactiveProfile);
 

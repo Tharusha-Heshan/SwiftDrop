@@ -11,6 +11,7 @@ import com.swiftdrop.backend.customer.entity.DeliveryStatus;
 import com.swiftdrop.backend.customer.entity.DeliveryType;
 import com.swiftdrop.backend.customer.entity.Parcel;
 import com.swiftdrop.backend.customer.entity.TrackingEvent;
+import com.swiftdrop.backend.dispatcher.entity.DeliveryZone;
 import com.swiftdrop.backend.identity.entity.AppUser;
 import com.swiftdrop.backend.identity.entity.TestPeople;
 import jakarta.persistence.EntityManager;
@@ -29,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.hasSize;
@@ -56,6 +58,9 @@ class CourierControllerTest {
     private AppUser dispatcherUser;
     private Customer customer;
     private Delivery delivery1;
+    private DeliveryZone colombo;
+    private DeliveryZone kandy;
+    private DeliveryZone galle;
 
     private static RequestPostProcessor courierToken(UUID userId) {
         return jwt().jwt(token -> token.subject(userId.toString()).claim("name", "Test Courier")
@@ -88,7 +93,14 @@ class CourierControllerTest {
         customerUser = TestPeople.saved(em, "Alice Fernando", "CUSTOMER");
         dispatcherUser = TestPeople.saved(em, "Dave Dispatcher", "DISPATCHER");
 
-        CourierProfile profile1 = new CourierProfile(courier1, "+94771234567", "MOTORCYCLE", "Colombo Central");
+        colombo = new DeliveryZone("Colombo Central", "CC", Set.of("Colombo"), true);
+        kandy = new DeliveryZone("Kandy South", "KS", Set.of("Kandy"), true);
+        galle = new DeliveryZone("Galle Coast", "GC", Set.of("Galle"), false);
+        em.persist(colombo);
+        em.persist(kandy);
+        em.persist(galle);
+
+        CourierProfile profile1 = new CourierProfile(courier1, "+94771234567", "MOTORCYCLE", colombo.getId(), colombo.getName());
         em.persist(profile1);
 
         customer = new Customer(customerUser, "Alice", "Fernando", "alice@example.com", "0771234567");
@@ -344,10 +356,10 @@ class CourierControllerTest {
                 {
                     "phoneNumber": "+94779998877",
                     "vehicleType": "VAN",
-                    "assignedZone": "Kandy South",
+                    "zoneId": %d,
                     "active": true
                 }
-                """;
+                """.formatted(kandy.getId());
 
         mockMvc.perform(post("/api/couriers/me/profile")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -361,9 +373,9 @@ class CourierControllerTest {
                 {
                     "phoneNumber": "+94770003344",
                     "vehicleType": "MOTORCYCLE",
-                    "assignedZone": "Colombo Central"
+                    "zoneId": %d
                 }
-                """;
+                """.formatted(colombo.getId());
 
         mockMvc.perform(post("/api/couriers/me/profile")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -383,10 +395,10 @@ class CourierControllerTest {
                 {
                     "phoneNumber": "+94779998877",
                     "vehicleType": "VAN",
-                    "assignedZone": "Kandy South",
+                    "zoneId": %d,
                     "active": true
                 }
-                """;
+                """.formatted(kandy.getId());
 
         mockMvc.perform(post("/api/courier/" + newCourier.getId() + "/profile")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -396,6 +408,8 @@ class CourierControllerTest {
                 .andExpect(jsonPath("$.phoneNumber").value("+94779998877"))
                 .andExpect(jsonPath("$.vehicleType").value("VAN"))
                 .andExpect(jsonPath("$.assignedZone").value("Kandy South"))
+                .andExpect(jsonPath("$.zoneId").value(kandy.getId()))
+                .andExpect(jsonPath("$.zoneCode").value("KS"))
                 .andExpect(jsonPath("$.isActive").value(true));
 
         // Re-provisioning by dispatcher updates without duplicate records
@@ -412,14 +426,46 @@ class CourierControllerTest {
     }
 
     @Test
+    @DisplayName("17b. The zone must be a real delivery zone, and couriers can't be moved into an inactive one")
+    void provisioningChecksTheZone() throws Exception {
+        AppUser newCourier = TestPeople.saved(em, "Ruwan Jayasuriya", "COURIER");
+        em.flush();
+        String body = """
+                { "phoneNumber": "+94779998877", "vehicleType": "VAN", "zoneId": %d }
+                """;
+
+        mockMvc.perform(post("/api/courier/" + newCourier.getId() + "/profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.formatted(999_999))
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("No delivery zone has the id 999999."));
+
+        mockMvc.perform(post("/api/courier/" + newCourier.getId() + "/profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.formatted(galle.getId()))
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail", org.hamcrest.Matchers.containsString("Galle Coast zone is inactive")));
+
+        // Without a zone the courier is created Unassigned
+        mockMvc.perform(post("/api/courier/" + newCourier.getId() + "/profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"phoneNumber\": \"+94779998877\", \"vehicleType\": \"VAN\" }")
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assignedZone").value("Unassigned"))
+                .andExpect(jsonPath("$.zoneId").doesNotExist());
+    }
+
+    @Test
     @DisplayName("18. Inactive user or non-courier user cannot be provisioned as courier")
     void invalidUserProvisioningIsRejected() throws Exception {
         // Non-courier role
         String payload = """
                 {
                     "phoneNumber": "+94771112233",
-                    "vehicleType": "BICYCLE",
-                    "assignedZone": "Galle"
+                    "vehicleType": "BICYCLE"
                 }
                 """;
 
@@ -454,17 +500,71 @@ class CourierControllerTest {
                 .andExpect(jsonPath("$", org.hamcrest.Matchers.hasSize(org.hamcrest.Matchers.greaterThanOrEqualTo(1))));
 
         mockMvc.perform(get("/api/courier/eligible")
-                        .param("zone", "Colombo Central")
+                        .param("zoneId", colombo.getId().toString())
                         .with(dispatcherToken(dispatcherUser.getId())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", org.hamcrest.Matchers.hasSize(1)))
                 .andExpect(jsonPath("$[0].assignedZone").value("Colombo Central"));
 
-        // Non-existent zone
+        // A zone with no couriers
         mockMvc.perform(get("/api/courier/eligible")
-                        .param("zone", "NonExistentZone")
+                        .param("zoneId", kandy.getId().toString())
                         .with(dispatcherToken(dispatcherUser.getId())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", org.hamcrest.Matchers.hasSize(0)));
+    }
+
+    @Test
+    @DisplayName("21. Dispatcher lists every courier with their zone; couriers can't")
+    void dispatcherListsCourierZones() throws Exception {
+        mockMvc.perform(get("/api/couriers/me/profiles").with(courierToken(courier1.getId())))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/couriers/me/profiles").with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].userId").value(courier1.getId().toString()))
+                .andExpect(jsonPath("$[0].zoneCode").value("CC"))
+                .andExpect(jsonPath("$[0].assignedZone").value("Colombo Central"));
+    }
+
+    @Test
+    @DisplayName("22. Dispatcher moves an existing courier to another zone or makes them Unassigned")
+    void dispatcherChangesCourierZone() throws Exception {
+        String url = "/api/couriers/me/" + courier1.getId() + "/zone";
+
+        mockMvc.perform(patch(url).contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"zoneId\": " + kandy.getId() + " }")
+                        .with(courierToken(courier1.getId())))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch(url).contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"zoneId\": " + kandy.getId() + " }")
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.zoneCode").value("KS"))
+                .andExpect(jsonPath("$.assignedZone").value("Kandy South"));
+        em.flush();
+        // The assigned_zone copy (V26) follows, for branches that still read it
+        Object copy = em.createNativeQuery("SELECT assigned_zone FROM courier_profile WHERE auth_user_id = :id")
+                .setParameter("id", courier1.getId()).getSingleResult();
+        org.junit.jupiter.api.Assertions.assertEquals("Kandy South", copy);
+
+        mockMvc.perform(patch(url).contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"zoneId\": " + galle.getId() + " }")
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(patch(url).contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"zoneId\": null }")
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assignedZone").value("Unassigned"))
+                .andExpect(jsonPath("$.zoneId").doesNotExist());
+
+        mockMvc.perform(patch("/api/couriers/me/" + courier2.getId() + "/zone").contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"zoneId\": " + kandy.getId() + " }")
+                        .with(dispatcherToken(dispatcherUser.getId())))
+                .andExpect(status().isNotFound());
     }
 }

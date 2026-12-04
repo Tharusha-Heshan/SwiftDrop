@@ -22,19 +22,23 @@ public interface CourierProfileRepository extends JpaRepository<CourierProfile, 
     @Query("SELECT count(c) > 0 FROM CourierProfile c WHERE c.user.id = :userId")
     boolean existsByUserId(@Param("userId") UUID userId);
 
+    /** Every courier profile, with its user loaded, oldest first. */
+    @Query("SELECT c FROM CourierProfile c JOIN FETCH c.user u ORDER BY c.id")
+    List<CourierProfile> findAllWithUser();
+
     /** All currently active couriers in the system. */
     List<CourierProfile> findByActiveTrue();
 
     Page<CourierProfile> findByActiveTrue(Pageable pageable);
 
     /** Couriers active in a specific delivery zone (used by Dispatcher for assignments). */
-    List<CourierProfile> findByAssignedZoneIgnoreCaseAndActiveTrue(String assignedZone);
+    List<CourierProfile> findByZoneIdAndActiveTrue(Long zoneId);
 
     /** Active couriers whose user account is active and whose operational zone is assigned. */
-    @Query("SELECT c FROM CourierProfile c JOIN FETCH c.user u WHERE c.active = true AND u.active = true AND LOWER(c.assignedZone) != 'unassigned'")
+    @Query("SELECT c FROM CourierProfile c JOIN FETCH c.user u WHERE c.active = true AND u.active = true AND c.zoneId IS NOT NULL")
     List<CourierProfile> findEligibleCouriers();
 
-    /** Active couriers in a specific zone whose user account is active and operational zone is assigned. */
-    @Query("SELECT c FROM CourierProfile c JOIN FETCH c.user u WHERE c.active = true AND u.active = true AND LOWER(c.assignedZone) = LOWER(:zone) AND LOWER(c.assignedZone) != 'unassigned'")
-    List<CourierProfile> findEligibleCouriersByZone(@Param("zone") String zone);
+    /** Active couriers in a specific zone whose user account is active. */
+    @Query("SELECT c FROM CourierProfile c JOIN FETCH c.user u WHERE c.active = true AND u.active = true AND c.zoneId = :zoneId")
+    List<CourierProfile> findEligibleCouriersByZone(@Param("zoneId") Long zoneId);
 }

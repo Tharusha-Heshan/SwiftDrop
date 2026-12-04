@@ -9,6 +9,7 @@ import type {
   CourierProfile,
   CourierProfileInput,
   CourierReport,
+  CourierZone,
   DayCount,
   DeliveryReport,
   DeliveryZone,
@@ -358,6 +359,32 @@ export function saveZone(id: number | null, input: DeliveryZoneInput): Promise<v
     if (!zone) return fail('This zone no longer exists.');
     Object.assign(zone, row);
   }
+  changed();
+  return delay(undefined);
+}
+
+/* ---------- Couriers' zones (courier module) ---------- */
+
+/** Keyed sample-{courierId}: sample workloads have no auth id (lib/zones.ts findCourierZone() looks these up). */
+const courierZoneIds = new Map<string, number | null>([['sample-1', 1], ['sample-2', 2], ['sample-3', 3]]);
+
+export function listCourierZones(): Promise<CourierZone[]> {
+  return delay(sampleCouriers.map((c) => {
+    const userId = `sample-${c.courierId}`;
+    const zone = zones.find((z) => z.id === courierZoneIds.get(userId));
+    return { userId, zoneId: zone?.id ?? null, zoneCode: zone?.code ?? null, zoneName: zone?.name ?? 'Unassigned' };
+  }));
+}
+
+export function setCourierZone(userId: string, zoneId: number | null): Promise<void> {
+  if (zoneId !== null) {
+    const zone = zones.find((z) => z.id === zoneId);
+    if (!zone) return fail(`No delivery zone has the id ${zoneId}.`);
+    if (!zone.active && courierZoneIds.get(userId) !== zoneId) {
+      return fail(`The ${zone.name} zone is inactive; couriers can't be assigned to it.`);
+    }
+  }
+  courierZoneIds.set(userId, zoneId);
   changed();
   return delay(undefined);
 }

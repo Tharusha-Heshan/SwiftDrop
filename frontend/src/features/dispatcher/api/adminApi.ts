@@ -13,6 +13,7 @@ import type {
   CourierDecisionResult,
   CourierProfile,
   CourierProfileInput,
+  CourierZone,
   DeliveryReport,
   DeliveryZone,
   DeliveryZoneInput,
@@ -485,7 +486,7 @@ export async function provisionApprovedCourierProfile(
   const phone = (profile?.phoneNumber ?? application.phoneNumber).trim();
   const vehicleType = (profile?.vehicleType ?? application.vehicleType).trim();
   const vehicleNumber = (profile?.vehicleNumber ?? application.vehicleNumber).trim();
-  const assignedZone = (profile?.assignedZone ?? application.preferredZone).trim();
+  const zoneId = profile?.zoneId ?? null;
 
   if (!userId) {
     const msg = 'Role approved, but user ID was missing. Use "Add to Couriers" on the Courier Approvals page once it is fixed.';
@@ -550,16 +551,23 @@ export async function provisionApprovedCourierProfile(
         body: JSON.stringify({
           phoneNumber: phone,
           vehicleType: vehicleType || 'Motorcycle',
-          assignedZone: assignedZone || 'Unassigned',
+          zoneId,
           active: true,
         }),
       },
     );
-    if (!res.ok && provisioned) {
-      // Non-fatal: dispatch `courier` row is already created and visible in the Couriers list
+    if (!res.ok) {
+      // Non-fatal (the dispatch `courier` row may exist), but say so: without it the courier has no zone
+      let detail = '';
+      try {
+        detail = ((await res.json()) as { detail?: string }).detail ?? '';
+      } catch {
+        // not JSON
+      }
+      warnings.push(`The courier's work profile (zone) wasn't saved${detail ? `: ${detail}` : ''}. Use Edit on Courier Approvals to try again.`);
     }
   } catch {
-    // Non-fatal
+    warnings.push("The courier's work profile (zone) wasn't saved. Use Edit on Courier Approvals to try again.");
   }
 
   changed();
@@ -657,6 +665,86 @@ export async function createCourierProfile(userId: string, input: CourierProfile
 export async function updateCourierProfile(courierId: number, input: CourierProfileInput): Promise<void> {
   if (usingSampleData()) return sample.updateCourierProfile(courierId, input);
   await dispatcherRequest(`/couriers/${courierId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: profileBody(input) });
+  changed();
+}
+
+/* ---------- Couriers' zones (backend courier module, /api/couriers/me) ---------- */
+
+/** A call to the backend's courier module with the admin's token; problems become a DispatchError. */
+async function courierModule<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await authorizedFetch(`${env.apiUrl}/api/couriers/me${path}`, {
+      ...init,
+      headers: init.body ? { 'Content-Type': 'application/json', ...init.headers } : init.headers,
+    });
+  } catch {
+    throw new DispatchError('Could not reach the SwiftDrop server. Check your connection and try again.');
+  }
+  if (!response.ok) {
+    let detail: string | undefined;
+    try {
+      const problem = (await response.json()) as { detail?: string; errors?: Record<string, string> };
+      detail = Object.values(problem.errors ?? {})[0] ?? problem.detail;
+    } catch {
+      // not JSON: use the generic sentence below
+    }
+    if (response.status === 401) detail = 'Your session has ended. Sign in again.';
+    if (response.status === 403) detail = "Only admins and dispatchers can change couriers' zones.";
+    throw new DispatchError(detail ?? 'Something went wrong. Please try again.');
+  }
+  return (await response.json()) as T;
+}
+
+interface BackendCourierZone {
+  userId: string;
+  zoneId: number | null;
+  zoneCode: string | null;
+  assignedZone: string | null;
+}
+
+function toCourierZone(row: BackendCourierZone): CourierZone {
+  return { userId: row.userId, zoneId: row.zoneId, zoneCode: row.zoneCode, zoneName: row.assignedZone ?? 'Unassigned' };
+}
+
+/** Every courier's zone (GET /api/couriers/me/profiles). */
+export async function listCourierZones(): Promise<CourierZone[]> {
+  if (usingSampleData()) return sample.listCourierZones();
+  return (await courierModule<BackendCourierZone[]>('/profiles')).map(toCourierZone);
+}
+
+/**
+ * Creates or updates a courier's work profile in the courier module (courier_profile: phone, vehicle, zone), the one
+ * the Courier Portal reads. {@code currentZoneId} is their zone now (undefined without a profile): leaving the zone
+ * empty makes them Unassigned.
+ */
+export async function saveCourierWorkProfile(
+  courier: { userId: string; courierId: number },
+  input: { phoneNumber: string; vehicleType: string; zoneId: number | null },
+  currentZoneId?: number | null,
+): Promise<void> {
+  if (usingSampleData()) return sample.setCourierZone(`sample-${courier.courierId}`, input.zoneId);
+  const { userId } = courier;
+  await courierModule<BackendCourierZone>(`/${encodeURIComponent(userId)}/profile`, {
+    method: 'POST',
+    body: JSON.stringify({
+      phoneNumber: input.phoneNumber.trim(),
+      vehicleType: input.vehicleType.trim() || 'Motorcycle',
+      zoneId: input.zoneId,
+    }),
+  });
+  // The profile call leaves the zone as it is when zoneId is null, so making someone Unassigned is its own call
+  if (input.zoneId === null && currentZoneId != null) await setCourierZone(userId, null);
+  changed();
+}
+
+/** Moves a courier to a zone, or makes them Unassigned (null). Inactive zones are refused. */
+export async function setCourierZone(userId: string, zoneId: number | null): Promise<void> {
+  if (usingSampleData()) return sample.setCourierZone(userId, zoneId);
+  await courierModule<BackendCourierZone>(`/${encodeURIComponent(userId)}/zone`, {
+    method: 'PATCH',
+    body: JSON.stringify({ zoneId }),
+  });
   changed();
 }
 
