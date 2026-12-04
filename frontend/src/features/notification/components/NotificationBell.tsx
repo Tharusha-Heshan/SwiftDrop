@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   getNotificationCount,
   getNotifications,
-  triggerTestNotification,
+  markNotificationsSeen,
+  NOTIFICATIONS_READ_EVENT,
   type NotificationItem,
 } from '../api/notificationApi';
 import styles from './NotificationDropdown.module.css';
@@ -39,7 +40,13 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
       setNow(Date.now());
       void refreshCount();
     }, 20000); // 20s poll for updates
-    return () => clearInterval(interval);
+    // Read somewhere else (the notifications page, another bell): update the badge now, not at the next poll
+    const onRead = () => void refreshCount();
+    window.addEventListener(NOTIFICATIONS_READ_EVENT, onRead);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener(NOTIFICATIONS_READ_EVENT, onRead);
+    };
   }, []);
 
   // Close dropdown when clicking outside
@@ -63,6 +70,13 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
       try {
         const data = await getNotifications(0, 5);
         setNotifications(data.content);
+        // Opening the bell reads everything up to the newest message shown; the items keep their "unread" look
+        // until the dropdown is opened again
+        const newest = data.content[0];
+        if (newest && !newest.read) {
+          setCount(0);
+          await markNotificationsSeen(newest.id).catch(() => refreshCount());
+        }
       } catch {
         // error handling
       } finally {
@@ -70,17 +84,6 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
       }
     } else {
       setIsOpen(false);
-    }
-  };
-
-  const handleTestAlert = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      const newNotif = await triggerTestNotification('SD-LIVE-001', 'OUT_FOR_DELIVERY');
-      setNotifications((prev) => [newNotif, ...prev.slice(0, 4)]);
-      setCount((prev) => prev + 1);
-    } catch {
-      // silent
     }
   };
 
@@ -99,17 +102,6 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
     }
   };
 
-  const channelClass = (channel: string) => {
-    switch (channel) {
-      case 'EMAIL':
-        return styles.channelEmail;
-      case 'SMS':
-        return styles.channelSms;
-      default:
-        return styles.channelInApp;
-    }
-  };
-
   return (
     <div className={styles.container} ref={containerRef}>
       <button
@@ -118,7 +110,7 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
         aria-label="Notifications"
         aria-expanded={isOpen}
         onClick={() => void toggleDropdown()}
-        title={count > 0 ? `${count} notifications` : 'Notifications'}
+        title={count > 0 ? `${count} unread notifications` : 'Notifications'}
       >
         <svg
           width="20"
@@ -142,14 +134,6 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
         <div className={styles.dropdown}>
           <div className={styles.header}>
             <h3>Notifications</h3>
-            <button
-              type="button"
-              className={styles.testBtn}
-              onClick={(e) => void handleTestAlert(e)}
-              title="Generate a live test notification"
-            >
-              + Send Test Alert
-            </button>
           </div>
 
           <div className={styles.list}>
@@ -159,13 +143,15 @@ export function NotificationBell({ onViewAll }: NotificationBellProps) {
               <div className={styles.empty}>No notifications yet.</div>
             ) : (
               notifications.map((n) => (
-                <div key={n.id} className={styles.item}>
+                <div key={n.id} className={`${styles.item} ${n.read ? '' : styles.unread}`}>
                   <div className={styles.itemTop}>
-                    <span className={`${styles.channelBadge} ${channelClass(n.channel)}`}>{n.channel}</span>
+                    <span className={styles.subject}>
+                      {!n.read && <span className={styles.unreadDot} aria-label="Unread" />}
+                      {n.title}
+                    </span>
                     <span className={styles.time}>{formatRelativeTime(n.createdAt)}</span>
                   </div>
-                  {n.subject && <div className={styles.subject}>{n.subject}</div>}
-                  <div className={styles.content}>{n.content}</div>
+                  <div className={styles.content}>{n.message}</div>
                 </div>
               ))
             )}

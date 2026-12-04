@@ -1,7 +1,8 @@
 import React from 'react';
 import { TopHeader } from '../../components/layout/TopHeader';
-import { PackageIcon, AlertCircleIcon, BellIcon, SparklesIcon, TruckIcon } from '../../components/common/Icons';
+import { PackageIcon, AlertCircleIcon, SparklesIcon, TruckIcon } from '../../components/common/Icons';
 import { env } from '../../config/env';
+import { NotificationsPage as InAppNotifications } from '../../features/notification/pages/NotificationsPage';
 
 export const NotificationsPage: React.FC = () => {
   const isMockMode = env.isCourierMockMode;
@@ -82,15 +83,7 @@ export const NotificationsPage: React.FC = () => {
             ))}
           </div>
         ) : (
-          <div className="notifications-empty-state">
-            <div className="empty-bell-halo">
-              <BellIcon size={28} color="var(--text-muted)" />
-            </div>
-            <h3 className="empty-headline">No Active Notifications</h3>
-            <p className="empty-subtext">
-              Real-time dispatch alerts, customer notes, and route reassignments will stream here once published by the dispatcher system.
-            </p>
-          </div>
+          <InAppNotifications embedded />
         )}
       </div>
     </>

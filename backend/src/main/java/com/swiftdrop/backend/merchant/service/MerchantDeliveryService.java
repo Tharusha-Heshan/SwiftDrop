@@ -15,6 +15,7 @@ import com.swiftdrop.backend.merchant.dto.MerchantDeliveryDetailResponse;
 import com.swiftdrop.backend.merchant.dto.MerchantDeliverySummaryResponse;
 import com.swiftdrop.backend.merchant.dto.ParcelRequest;
 import com.swiftdrop.backend.merchant.entity.Merchant;
+import com.swiftdrop.backend.merchant.event.MerchantDeliveryBooked;
 import com.swiftdrop.backend.merchant.event.MerchantDeliveryConfirmed;
 import com.swiftdrop.backend.merchant.event.MerchantStatusChange;
 import com.swiftdrop.backend.merchant.repository.MerchantDeliveryRepository;
@@ -97,7 +98,10 @@ public class MerchantDeliveryService {
         TrackingEvent initialEvent = new TrackingEvent(DeliveryStatus.PENDING, description, null, clock.instant(), recordedBy);
         delivery.addTrackingEvent(initialEvent);
 
-        return deliveries.saveAndFlush(delivery);
+        Delivery saved = deliveries.saveAndFlush(delivery);
+        // Every new merchant order (portal, bulk upload, Merchant API) passes here exactly once
+        events.publishEvent(new MerchantDeliveryBooked(saved.getId(), merchant.getId(), saved.getTrackingNumber()));
+        return saved;
     }
 
     public MerchantDeliveryDetailResponse confirmDelivery(AppUser owner, Long id) {

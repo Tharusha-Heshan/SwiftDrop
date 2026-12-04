@@ -11,6 +11,10 @@ const unavailablePages = {
     title: 'Webhook management is unavailable',
     description: 'This portal cannot register endpoints or show webhook delivery history yet.',
   },
+  notifications: {
+    title: 'Sign in to see notifications',
+    description: 'The development preview has no account, so there are no notifications to show.',
+  },
   settings: {
     title: 'Portal preferences are unavailable',
     description: 'Portal preference management is not connected. You can update your business contact and address information in Business Profile.',

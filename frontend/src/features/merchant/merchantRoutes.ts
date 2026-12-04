@@ -9,6 +9,7 @@ export const merchantPages = [
   { id: 'tracking', title: 'Tracking', icon: 'pin' },
   { id: 'api-credentials', title: 'API Credentials', icon: 'key' },
   { id: 'webhooks', title: 'Webhooks', icon: 'bolt' },
+  { id: 'notifications', title: 'Notifications', icon: 'bell' },
   { id: 'settings', title: 'Settings', icon: 'settings' },
 ] as const satisfies readonly { id: string; title: string; icon: MerchantIconName }[];
 

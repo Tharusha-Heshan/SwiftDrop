@@ -2,20 +2,17 @@ import { env } from '../../../config/env';
 import { authorizedFetch } from '../../auth/api/authApi';
 import { ApiError } from '../../customer/api/customerApi';
 
-export type NotificationChannel = 'EMAIL' | 'SMS' | 'IN_APP';
-export type NotificationStatus = 'PENDING' | 'SENT' | 'FAILED';
-
+/** An in-app notification (the bell and the notifications page). Email and SMS messages are not listed in the app. */
 export interface NotificationItem {
   id: number;
   deliveryId: number | null;
   trackingNumber: string | null;
-  channel: NotificationChannel;
   eventType: string;
-  subject: string | null;
-  content: string;
-  status: NotificationStatus;
+  title: string;
+  message: string;
   createdAt: string;
-  sentAt: string | null;
+  /** False when it arrived after the user last opened the bell or the notifications page. */
+  read: boolean;
 }
 
 export interface PageResponse<T> {
@@ -43,22 +40,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
-/** Fetches paginated notifications for the authenticated user. */
+/** The signed-in user's in-app notifications, newest first (works for every role). */
 export function getNotifications(page = 0, size = 10): Promise<PageResponse<NotificationItem>> {
-  return request<PageResponse<NotificationItem>>(`/api/customers/me/notifications?page=${page}&size=${size}`);
+  return request<PageResponse<NotificationItem>>(`/api/me/notifications?page=${page}&size=${size}`);
 }
 
-/** Fetches notification count for the navbar badge. */
+/** UNREAD notification count for the bell badge. */
 export function getNotificationCount(): Promise<{ count: number }> {
-  return request<{ count: number }>('/api/customers/me/notifications/count');
+  return request<{ count: number }>('/api/me/notifications/count');
 }
 
-/** Dev / Demo helper: triggers a test notification to appear in the UI immediately. */
-export function triggerTestNotification(trackingNumber?: string, status?: string): Promise<NotificationItem> {
-  const params = new URLSearchParams();
-  if (trackingNumber) params.append('trackingNumber', trackingNumber);
-  if (status) params.append('status', status);
-  const query = params.toString() ? `?${params.toString()}` : '';
-  return request<NotificationItem>(`/api/customers/me/notifications/test-trigger${query}`, { method: 'POST' });
-}
+/** Fired after notifications are marked read, so every bell on the page refreshes its badge at once. */
+export const NOTIFICATIONS_READ_EVENT = 'swiftdrop:notifications-read';
 
+/** Marks notifications read up to the newest one the user was shown (never further, never backwards). */
+export async function markNotificationsSeen(upToId: number): Promise<void> {
+  await request<void>('/api/me/notifications/seen', { method: 'POST', body: JSON.stringify({ upToId }) });
+  window.dispatchEvent(new Event(NOTIFICATIONS_READ_EVENT));
+}

@@ -174,41 +174,6 @@ public class NotificationPublisherService {
     }
 
     /**
-     * Publishes a synthetic test status changed event to RabbitMQ for verification and testing.
-     */
-    public void publishTestStatusChanged(String trackingNumber, String status, String customerEmail) {
-        String trk = (trackingNumber != null && !trackingNumber.isBlank()) ? trackingNumber : "SD-DEMO-TEST";
-        String st = (status != null && !status.isBlank()) ? status.toUpperCase() : "CONFIRMED";
-        String recipient = (customerEmail != null && !customerEmail.isBlank()) ? customerEmail : fallbackRecipient;
-        String routingKey = "delivery.status." + st.toLowerCase();
-
-        DeliveryStatusChangedEvent payload = new DeliveryStatusChangedEvent(
-                999L,
-                trk,
-                "token-" + trk,
-                st,
-                "Status updated to " + st + " (Verification Test)",
-                "Colombo Distribution Center",
-                "SwiftDrop Test Customer",
-                recipient,
-                "+94771234567",
-                "SwiftDrop Express Courier",
-                null,
-                null,
-                Instant.now(),
-                Map.of()
-        );
-
-        try {
-            log.info("Publishing test DeliveryStatusChangedEvent to {} [routingKey={}, email={}]",
-                    RabbitMqConfig.EXCHANGE_SWIFTDROP, routingKey, recipient);
-            rabbitTemplate.convertAndSend(RabbitMqConfig.EXCHANGE_SWIFTDROP, routingKey, payload);
-        } catch (Exception ex) {
-            log.warn("Could not publish test event to RabbitMQ: {}", ex.getMessage());
-        }
-    }
-
-    /**
      * Publishes courier assigned event from CourierAssignment entity.
      */
     public void publishCourierAssigned(CourierAssignment assignment) {

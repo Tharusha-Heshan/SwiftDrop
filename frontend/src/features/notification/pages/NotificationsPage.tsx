@@ -1,24 +1,10 @@
 import { useEffect, useState } from 'react';
-import {
-  getNotifications,
-  triggerTestNotification,
-  type NotificationItem,
-  type PageResponse,
-} from '../api/notificationApi';
-import { Icon, type IconName } from '../../../shared/ui/Icon';
+import { getNotifications, markNotificationsSeen, type NotificationItem, type PageResponse } from '../api/notificationApi';
+import { Icon } from '../../../shared/ui/Icon';
 import styles from './NotificationsPage.module.css';
 
-const channelIcon = (channel: string): IconName => (channel === 'EMAIL' ? 'mail' : channel === 'SMS' ? 'message' : 'bell');
-const defaultTitle = (channel: string) => (channel === 'SMS' ? 'Text message' : channel === 'EMAIL' ? 'Email' : 'Update');
-
-/** Emails are stored as HTML: show only their words here (parsed as text, never inserted as HTML). */
-function asText(content: string): string {
-  if (!content.includes('<')) return content;
-  const text = new DOMParser().parseFromString(content, 'text/html').body.textContent ?? '';
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-export function NotificationsPage() {
+/** The signed-in user's in-app notifications (any role). Email and SMS copies are not shown in the app. */
+export function NotificationsPage({ embedded = false }: { embedded?: boolean }) {
   // "Show older": page 0 first, then each next page of 10 is added under the list (same backend paging)
   const [data, setData] = useState<PageResponse<NotificationItem> | null>(null);
   const [items, setItems] = useState<NotificationItem[]>([]);
@@ -35,6 +21,11 @@ export function NotificationsPage() {
       setData(res);
       // keep earlier pages; skip any item already shown (a new alert can shift the pages)
       setItems((old) => pageNumber === 0 ? res.content : [...old, ...res.content.filter((n) => !old.some((o) => o.id === n.id))]);
+      // Viewing the list reads it: up to the newest message on screen (unread ones stay highlighted on this visit)
+      const newest = res.content[0];
+      if (pageNumber === 0 && newest && !newest.read) {
+        void markNotificationsSeen(newest.id).catch(() => undefined);
+      }
     } catch {
       setError('Could not load notifications. Please try again.');
     } finally {
@@ -50,15 +41,6 @@ export function NotificationsPage() {
   }, [page]);
 
   const hasMore = data !== null && data.page < data.totalPages - 1;
-
-  const handleCreateTest = async () => {
-    try {
-      await triggerTestNotification('SD-DEMO-777', 'CONFIRMED');
-      if (page === 0) void loadPage(0); else setPage(0);
-    } catch {
-      // silent
-    }
-  };
 
   const formatDate = (isoString: string) => {
     try {
@@ -79,16 +61,14 @@ export function NotificationsPage() {
   return (
     <div className={styles.container}>
       <main className={styles.mainContent}>
-        <div className={styles.header}>
-          <div className={styles.titleArea}>
-            <h2>Notifications & alerts</h2>
-            <p className={styles.subtitle}>Every delivery update we sent you by email, SMS or in the app.</p>
+        {!embedded && (
+          <div className={styles.header}>
+            <div className={styles.titleArea}>
+              <h2>Notifications</h2>
+              <p className={styles.subtitle}>Updates about your deliveries, newest first.</p>
+            </div>
           </div>
-          {/* Developer helper from the notification module: creates one sample alert */}
-          <button type="button" className={styles.testBtn} onClick={() => void handleCreateTest()}>
-            Send a test notification
-          </button>
-        </div>
+        )}
 
         <div className={styles.card}>
           {loading ? (
@@ -99,25 +79,29 @@ export function NotificationsPage() {
             <div className={styles.emptyState}>
               <span className={styles.emptyIcon}><Icon name="bell" size={26} /></span>
               <strong>No notifications yet</strong>
-              <p>You will see an alert here whenever one of your deliveries changes.</p>
+              <p>You will see an update here whenever one of your deliveries changes.</p>
             </div>
           ) : (
             <ul className={styles.feed}>
               {items.map((item) => (
-                <li key={item.id} className={styles.item}>
-                  <span className={`${styles.channelIcon} ${styles[`ch${item.channel}`] ?? ''}`}>
-                    <Icon name={channelIcon(item.channel)} size={18} />
+                <li key={item.id} className={`${styles.item} ${item.read ? '' : styles.unread}`}>
+                  <span className={styles.channelIcon}>
+                    <Icon name="bell" size={18} />
                   </span>
                   <div className={styles.itemBody}>
                     <div className={styles.itemTop}>
-                      <strong className={styles.subjectText}>{item.subject || defaultTitle(item.channel)}</strong>
+                      <strong className={styles.subjectText}>
+                        {item.title}
+                        {!item.read && <span className={styles.newPill}>New</span>}
+                      </strong>
                       <time className={styles.dateCol} dateTime={item.createdAt}>{formatDate(item.createdAt)}</time>
                     </div>
-                    <p className={styles.bodyText}>{asText(item.content)}</p>
-                    <div className={styles.itemMeta}>
-                      <span className={styles.channelPill}>{item.channel}</span>
-                      {item.trackingNumber && <span className={styles.trackingNumber}>{item.trackingNumber}</span>}
-                    </div>
+                    <p className={styles.bodyText}>{item.message}</p>
+                    {item.trackingNumber && (
+                      <div className={styles.itemMeta}>
+                        <span className={styles.trackingNumber}>{item.trackingNumber}</span>
+                      </div>
+                    )}
                   </div>
                 </li>
               ))}
