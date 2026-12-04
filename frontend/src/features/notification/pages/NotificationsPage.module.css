@@ -29,23 +29,6 @@
   color: var(--color-text-muted);
 }
 
-.testBtn {
-  padding: 9px 16px;
-  border: 1px dashed #d9c48f;
-  border-radius: 999px;
-  background: #fff;
-  color: #6f6258;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-}
-
-.testBtn:hover {
-  background: var(--color-cream);
-  color: var(--color-text);
-}
-
 .card {
   padding: 8px;
   border: 1px solid #e9e0d3;
@@ -86,18 +69,6 @@
   border-radius: 50%;
   background: #fff7e1;
   border: 1px solid #f0e3cb;
-  color: #9a7b3c;
-}
-
-.chEMAIL {
-  background: #eef4f8;
-  border-color: #dbe7ef;
-  color: #336b84;
-}
-
-.chSMS {
-  background: #fff7e1;
-  border-color: #f0e3cb;
   color: #9a7b3c;
 }
 
@@ -142,7 +113,6 @@
   gap: 6px;
 }
 
-.channelPill,
 .trackingNumber {
   display: inline-block;
   padding: 3px 10px;
@@ -253,7 +223,6 @@
   cursor: not-allowed;
 }
 
-.testBtn:focus-visible,
 .pageBtn:focus-visible {
   outline: 2px solid var(--color-text);
   outline-offset: 2px;
@@ -284,4 +253,22 @@
   margin: 4px 16px 12px;
   font-size: 12.5px;
   color: var(--color-error);
+}
+
+/* Unread: arrived since the user last looked */
+.unread {
+  background: #fffaf0;
+  box-shadow: inset 3px 0 0 var(--color-primary, #f4d58d);
+}
+
+.newPill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--color-primary, #f4d58d);
+  color: var(--color-text, #3f2f1f);
+  font-size: 10.5px;
+  font-weight: 700;
+  vertical-align: 1px;
 }

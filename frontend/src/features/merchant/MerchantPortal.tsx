@@ -9,6 +9,7 @@ import { MerchantUnavailablePage } from './pages/MerchantUnavailablePage';
 import { TrackingPage } from './pages/TrackingPage';
 import { ApiCredentialsPage } from './pages/ApiCredentialsPage';
 import { WebhooksPage } from './pages/WebhooksPage';
+import { NotificationsPage } from '../notification/pages/NotificationsPage';
 
 type PortalRoute = NonNullable<ReturnType<typeof matchMerchantRoute>>;
 
@@ -35,6 +36,8 @@ export function MerchantPortal({ route, claims }: { route: PortalRoute; claims?:
         return <ApiCredentialsPage preview={preview} />;
       case 'webhooks':
         return <WebhooksPage preview={preview} />;
+      case 'notifications':
+        return preview ? <MerchantUnavailablePage page={page.id} preview={preview} /> : <NotificationsPage embedded />;
       default:
         return <MerchantUnavailablePage page={page.id} preview={preview} />;
     }

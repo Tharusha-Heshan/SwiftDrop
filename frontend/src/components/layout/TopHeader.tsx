@@ -2,6 +2,8 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BellIcon } from '../common/Icons';
 import { getAccessToken, readClaims } from '../../features/auth/lib/session';
+import { NotificationBell } from '../../features/notification/components/NotificationBell';
+import { env } from '../../config/env';
 
 interface TopHeaderProps {
   title?: string;
@@ -57,16 +59,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       </div>
 
       <div className="header-actions">
-        {/* Notification Bell */}
-        <button
-          type="button"
-          className="icon-btn header-notification-btn"
-          aria-label="View Notifications"
-          title="Notifications & Dispatch Broadcasts"
-          onClick={() => navigate('/courier/notifications')}
-        >
-          <BellIcon size={18} color="var(--text-primary)" />
-        </button>
+        {/* Notification bell: live in-app notifications (the mock preview has no account, so it links to the sample list) */}
+        {env.isCourierMockMode ? (
+          <button
+            type="button"
+            className="icon-btn header-notification-btn"
+            aria-label="View Notifications"
+            title="Notifications"
+            onClick={() => navigate('/courier/notifications')}
+          >
+            <BellIcon size={18} color="var(--text-primary)" />
+          </button>
+        ) : (
+          <NotificationBell onViewAll={() => navigate('/courier/notifications')} />
+        )}
 
         {/* Profile Chip */}
         <div

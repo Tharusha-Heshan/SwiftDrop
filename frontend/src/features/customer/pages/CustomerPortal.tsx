@@ -147,7 +147,7 @@ function DashboardPage({name}:{name?:string|null}){
   if(error)return <Notice error>{error}</Notice>;
   if(!data)return <Spinner/>;
   const stats=[['Total deliveries',data.totalDeliveries,'package'],['Active deliveries',data.activeDeliveries,'truck'],['Delivered',data.countsByStatus.DELIVERED,'check'],['Awaiting confirmation',data.countsByStatus.PENDING,'bell']] as const;
-  const actions=[[routes.customerBook,'Book a parcel','Pickup to door, price first','send'],[routes.customerDeliveries,'Delivery history','Every booking and receipt','package'],[routes.customerTrack,'Track a parcel','Live status by number','pin'],[routes.customerNotifications,'Notifications','SMS and email alerts','bell'],[routes.customerSupport,'Get support','Ask about a delivery','help']] as const;
+  const actions=[[routes.customerBook,'Book a parcel','Pickup to door, price first','send'],[routes.customerDeliveries,'Delivery history','Every booking and receipt','package'],[routes.customerTrack,'Track a parcel','Live status by number','pin'],[routes.customerNotifications,'Notifications','Delivery updates','bell'],[routes.customerSupport,'Get support','Ask about a delivery','help']] as const;
   return <div className={s.stack}>
     <section className={s.hero}>
       <div className={s.heroText}>
