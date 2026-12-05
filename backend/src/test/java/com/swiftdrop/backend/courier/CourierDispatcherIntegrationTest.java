@@ -156,9 +156,9 @@ class CourierDispatcherIntegrationTest {
         dispCourierB.setVehicleType("VAN");
         em.persist(dispCourierB);
 
-        CourierProfile profA = new CourierProfile(courierA, "0771111111", "MOTORCYCLE", "Colombo Central");
+        CourierProfile profA = new CourierProfile(courierA, "0771111111", "MOTORCYCLE", null, null);
         em.persist(profA);
-        CourierProfile profB = new CourierProfile(courierB, "0772222222", "VAN", "Colombo North");
+        CourierProfile profB = new CourierProfile(courierB, "0772222222", "VAN", null, null);
         em.persist(profB);
 
         Customer customer = new Customer(TestPeople.saved(em, "Charlie Customer", "CUSTOMER"), "0773333333");

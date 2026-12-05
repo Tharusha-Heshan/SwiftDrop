@@ -20,7 +20,7 @@ import java.util.Set;
 
 /**
  * A delivery zone: a named group of Sri Lankan districts. Each district is in one zone at most (UNIQUE district
- * column). Zones don't change prices or bookings yet.
+ * column). Couriers point at a zone through courier_profile.zone_id; zones don't change prices or bookings yet.
  */
 @Entity
 @Table(name = "delivery_zone")

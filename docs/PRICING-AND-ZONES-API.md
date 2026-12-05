@@ -47,7 +47,19 @@ the shared problem JSON (`docs/ERRORS.md`): field errors as `errors.<field>`.
   Each district is in **one zone at most** → `409` naming the district and its zone. To move a district, take it
   out of its zone first.
 - Tables `delivery_zone` and `delivery_zone_district` (V17); the UNIQUE `district` column backs the one-zone rule.
-- **Zones don't change prices or bookings yet.** What an inactive zone should do (refuse bookings there? tie couriers
-  to zones?) is still a team decision.
+- **Couriers belong to a zone.** `courier_profile.zone_id` is a foreign key to `delivery_zone` (V25). The courier
+  module reads zones through the dispatcher module's front door, `dispatcher.ZoneDirectory`.
+  - `POST/PUT /api/couriers/me/{courierId}/profile` takes `"zoneId"`. An unknown id → `400`. Moving a courier into an
+    inactive zone → `409`; a courier already in a zone that is later made inactive stays there.
+    Leaving `zoneId` out keeps the current zone, and a new courier with no zone is **Unassigned**.
+  - Profile responses carry `zoneId`, `zoneCode` and `assignedZone`, the zone's name, or `"Unassigned"`.
+  - `GET /api/couriers/me/eligible?zoneId=` filters by zone. Unassigned couriers are never eligible.
+  - `GET /api/couriers/me/profiles` lists every courier profile with its zone. `PATCH /api/couriers/me/{courierId}/zone`
+    with `{ "zoneId": 3 }` moves a courier; `{ "zoneId": null }` makes them Unassigned. A courier with no profile → `404`.
+    Both are for dispatchers and admins, and power the Zone column on Courier Workloads and the zones in the assign dialog.
+  - `assigned_zone` (V26) is a copy of the zone's name, kept in step by `CourierProfile`, so branches without V25 still
+    start against the shared database. Drop it once every branch has V25.
+- **Zones don't change prices or bookings yet.** What an inactive zone should do for bookings is still a team
+  decision.
 
 Tests: `AdminPricingApiTest`, `AdminZoneApiTest`, `CustomerPricingServiceTest`, `GoogleRoutesDistanceSourceTest`.
