@@ -219,6 +219,25 @@ class NotificationSystemTest {
     }
 
     @Test
+    void theRecipientHearsWhenTheCourierPicksUpTheirParcel() {
+        DeliveryStatusChangedEvent event = new DeliveryStatusChangedEvent(
+                7L, "SD-777", "token-xyz", "PICKED_UP", "Picked up", null,
+                "Kandy Crafts", "shop@example.com", "+94770000001", "Sunil", null, 3L, Instant.now(),
+                Map.of("destinationPhone", "+94779876543", "destinationName", "Nimali",
+                        "recipientEmail", "nimali@example.com"));
+        when(templateRepository.findByEventTypeAndChannelAndActiveTrue(any(), any())).thenReturn(Optional.empty());
+
+        listener.handleDeliveryStatusChanged(event);
+
+        ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
+        verify(emailSender).send(eq("nimali@example.com"), subject.capture(), anyString());
+        assertTrue(subject.getValue().contains("has been picked up"), subject.getValue());
+        ArgumentCaptor<String> sms = ArgumentCaptor.forClass(String.class);
+        verify(smsSender).send(eq("+94779876543"), sms.capture());
+        assertTrue(sms.getValue().contains("Courier Sunil has picked up your parcel #SD-777 from Kandy Crafts"), sms.getValue());
+    }
+
+    @Test
     void theRecipientHearsNothingWhileTheOrderIsStillPending() {
         DeliveryStatusChangedEvent event = new DeliveryStatusChangedEvent(
                 7L, "SD-777", "token-xyz", "PENDING", "Delivery booked by merchant", null,

@@ -2,7 +2,12 @@ package com.swiftdrop.backend.notification.service;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
+import com.swiftdrop.backend.customer.entity.Customer;
 import com.swiftdrop.backend.customer.entity.Delivery;
+import com.swiftdrop.backend.customer.entity.DeliveryAddress;
+import com.swiftdrop.backend.customer.entity.Parcel;
+import com.swiftdrop.backend.identity.service.UserDirectory;
+import com.swiftdrop.backend.merchant.entity.Merchant;
 import com.swiftdrop.backend.customer.repository.CustomerDeliveryRepository;
 import com.swiftdrop.backend.notification.config.RabbitMqConfig;
 import com.swiftdrop.backend.notification.entity.*;
@@ -11,6 +16,7 @@ import com.swiftdrop.backend.notification.event.DeliveryStatusChangedEvent;
 import com.swiftdrop.backend.notification.event.MerchantConfirmedWebhook;
 import com.swiftdrop.backend.notification.repository.NotificationLogRepository;
 import com.swiftdrop.backend.notification.repository.NotificationTemplateRepository;
+import jakarta.persistence.EntityManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -18,7 +24,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -41,6 +49,16 @@ public class NotificationEventListener {
     private final TrackingLinks trackingLinks;
     /** In-app messages (notification bell); null in unit tests that only check email/SMS. */
     private final InAppNotificationService inApp;
+    /** Finds a courier's email address (null in unit tests). */
+    private final UserDirectory userDirectory;
+
+    /** Looks up the merchant who booked a delivery; absent in plain unit tests. */
+    private EntityManager entityManager;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setEntityManager(EntityManager entityManager) {
+        this.entityManager = entityManager;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public NotificationEventListener(EmailSender emailSender,
@@ -52,7 +70,8 @@ public class NotificationEventListener {
                                    ObjectMapper objectMapper,
                                    CustomerDeliveryRepository deliveries,
                                    TrackingLinks trackingLinks,
-                                   InAppNotificationService inApp) {
+                                   InAppNotificationService inApp,
+                                   @org.springframework.beans.factory.annotation.Autowired(required = false) UserDirectory userDirectory) {
         this.emailSender = emailSender;
         this.smsSender = smsSender;
         this.templateRenderer = templateRenderer;
@@ -63,6 +82,7 @@ public class NotificationEventListener {
         this.deliveries = deliveries;
         this.trackingLinks = trackingLinks;
         this.inApp = inApp;
+        this.userDirectory = userDirectory;
     }
 
     /** Constructor for testing without delivery repository (links point to the local website) */
@@ -74,7 +94,7 @@ public class NotificationEventListener {
                                    WebhookDispatcherService webhookDispatcher,
                                    ObjectMapper objectMapper) {
         this(emailSender, smsSender, templateRenderer, templateRepository, logRepository, webhookDispatcher, objectMapper,
-                null, new TrackingLinks("http://localhost:5173"), null);
+                null, new TrackingLinks("http://localhost:5173"), null, null);
     }
 
     @RabbitListener(queues = RabbitMqConfig.QUEUE_DELIVERY_NOTIFICATIONS)
@@ -141,9 +161,16 @@ public class NotificationEventListener {
                 ? deliveries.findById(event.deliveryId()).orElse(null)
                 : null;
 
+        CourierJob job = CourierJob.of(event, delivery);
+
+        // Email to the courier with the full job details
+        String courierEmail = courierEmail(delivery);
+        if (courierEmail != null) {
+            sendCourierEmail(event, delivery, job, courierEmail);
+        }
+
         if (event.courierPhone() != null && !event.courierPhone().isBlank()) {
-            String message = String.format("SwiftDrop: New delivery #%s assigned to you. Destination: %s",
-                    event.trackingNumber(), event.destinationAddress());
+            String message = job.sms(event.trackingNumber());
 
             NotificationLog logEntry = new NotificationLog(
                     delivery,
@@ -165,45 +192,249 @@ public class NotificationEventListener {
             logRepository.save(logEntry);
         }
 
-        // Notify customer via email if available
-        if (delivery != null && delivery.getCustomer() != null) {
-            String customerEmail = delivery.getCustomer().getEmail();
-            if (customerEmail != null && !customerEmail.isBlank()) {
-                String courierName = event.courierName() != null ? event.courierName() : "A courier";
-                String subject = "SwiftDrop: Courier Assigned for #" + event.trackingNumber();
-                String trackingUrl = trackingLinks.forDelivery(delivery.getPublicTrackingToken(), delivery.getTrackingNumber());
-                String body = String.format("""
-                    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-                      <h2 style="color: #0f172a; margin-top: 0;">Courier Assigned!</h2>
-                      <p>Hello <b>%s</b>,</p>
-                      <p>Good news! Courier <b>%s</b> has been assigned to collect your parcel <b>#%s</b>.</p>
-                      <p><a href="%s" style="display: inline-block; padding: 12px 24px; background: #0f172a; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Track Parcel</a></p>
-                      <p style="color: #94a3b8; font-size: 12px; margin-top: 30px;">Thank you for using SwiftDrop.</p>
-                    </div>
-                    """, delivery.getCustomer().getFullName() != null ? delivery.getCustomer().getFullName() : "Customer",
-                        courierName, event.trackingNumber(), trackingUrl);
+        // The sender (the customer who booked it, or the merchant) hears which courier is collecting it
+        Sender sender = sender(delivery);
+        notifySenderOfAssignment(event, delivery, sender);
 
-                NotificationLog custLog = new NotificationLog(
-                        delivery,
-                        customerEmail,
-                        RecipientRole.CUSTOMER,
-                        NotificationChannel.EMAIL,
-                        "COURIER_ASSIGNED",
-                        subject,
-                        body
-                );
-                logRepository.save(custLog);
-                try {
-                    emailSender.send(customerEmail, subject, body);
-                    custLog.markSent(Instant.now());
-                } catch (Exception ex) {
-                    custLog.markFailed(ex.getMessage());
-                }
-                logRepository.save(custLog);
-            }
-        }
+        notifyRecipientOfAssignment(event, delivery, sender);
 
         notifyInAppOfAssignment(event, delivery);
+    }
+
+    /** Who booked the delivery: the customer, or the merchant (business email and contact number). */
+    record Sender(String name, String email, String phone) {}
+
+    private Sender sender(Delivery delivery) {
+        if (delivery == null) return null;
+        Customer customer = delivery.getCustomer();
+        if (customer != null) {
+            String email = customer.getEmail();
+            if ((email == null || email.isBlank()) && customer.getUser() != null && userDirectory != null) {
+                try {
+                    email = userDirectory.email(customer.getUser().getId()).orElse(null);
+                } catch (RuntimeException ex) {
+                    log.debug("Could not look up the customer's email for delivery {}: {}", delivery.getId(), ex.getMessage());
+                }
+            }
+            return new Sender(text(customer.getFullName(), "Customer"), blankToNull(email), blankToNull(customer.getPhoneNumber()));
+        }
+        if (delivery.getMerchantId() != null && entityManager != null) {
+            try {
+                Merchant merchant = entityManager.find(Merchant.class, delivery.getMerchantId());
+                if (merchant != null) {
+                    return new Sender(text(merchant.getBusinessName(), "Merchant"),
+                            blankToNull(merchant.getBusinessEmail()), blankToNull(merchant.getContactNumber()));
+                }
+            } catch (RuntimeException ex) {
+                log.debug("Could not look up the merchant for delivery {}: {}", delivery.getId(), ex.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /** Email and SMS to the sender: which courier will collect the parcel. */
+    private void notifySenderOfAssignment(CourierAssignedEvent event, Delivery delivery, Sender sender) {
+        if (sender == null) return;
+        String trk = event.trackingNumber();
+        String courier = text(event.courierName(), "A courier");
+        String trackingUrl = trackingLinks.forDelivery(delivery.getPublicTrackingToken(), delivery.getTrackingNumber());
+
+        if (sender.email() != null) {
+            String subject = "SwiftDrop: Courier Assigned for #" + trk;
+            String body = String.format("""
+                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
+                  <h2 style="color: #0f172a; margin-top: 0;">Courier Assigned!</h2>
+                  <p>Hello <b>%s</b>,</p>
+                  <p>Good news! Courier <b>%s</b> has been assigned to collect your parcel <b>#%s</b>.</p>
+                  <p><a href="%s" style="display: inline-block; padding: 12px 24px; background: #0f172a; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Track Parcel</a></p>
+                  <p style="color: #94a3b8; font-size: 12px; margin-top: 30px;">Thank you for using SwiftDrop.</p>
+                </div>
+                """, escape(sender.name()), escape(courier), escape(trk), trackingUrl);
+            deliver(delivery, sender.email(), NotificationChannel.EMAIL, "COURIER_ASSIGNED", subject, body);
+        }
+        if (sender.phone() != null) {
+            String message = "SwiftDrop: Courier " + courier + " has been assigned to collect parcel #" + trk + ". Track: " + trackingUrl;
+            deliver(delivery, sender.phone(), NotificationChannel.SMS, "COURIER_ASSIGNED", null, message);
+        }
+    }
+
+    /** The person the parcel goes to hears which courier is bringing it (email and SMS), unless they are the sender. */
+    private void notifyRecipientOfAssignment(CourierAssignedEvent event, Delivery delivery, Sender sender) {
+        if (delivery == null) return;
+        DeliveryAddress drop = delivery.getDestinationAddress().orElse(null);
+        String senderEmail = sender != null ? sender.email() : null;
+        String senderPhone = sender != null ? sender.phone() : null;
+        String trk = event.trackingNumber();
+        String courier = text(event.courierName(), "our courier");
+        String recipientName = text(drop != null ? drop.getContactName() : null, "there");
+        String trackingUrl = trackingLinks.forDelivery(delivery.getPublicTrackingToken(), delivery.getTrackingNumber());
+
+        String phone = drop != null ? drop.getContactPhone() : null;
+        if (phone != null && !phone.isBlank() && !phone.equals(senderPhone)) {
+            String message = "SwiftDrop: Courier " + courier + " has been assigned to your parcel #" + trk
+                    + ". We will let you know when it is picked up. Track: " + trackingUrl;
+            deliver(delivery, phone, NotificationChannel.SMS, "COURIER_ASSIGNED", null, message);
+        }
+
+        String email = delivery.getRecipientEmail();
+        if (email != null && !email.isBlank() && !email.equalsIgnoreCase(senderEmail)) {
+            String subject = "SwiftDrop: A courier has been assigned to your parcel #" + trk;
+            String body = recipientEmailHtml("#0f172a", "Courier assigned", recipientName,
+                    "Courier <b>" + escape(courier) + "</b> has been assigned to your parcel. We will let you know when it is picked up.",
+                    trk, trackingUrl);
+            deliver(delivery, email, NotificationChannel.EMAIL, "COURIER_ASSIGNED", subject, body);
+        }
+    }
+
+    /** Logs a recipient message, sends it, and records whether it went out. */
+    private void deliver(Delivery delivery, String to, NotificationChannel channel, String eventType, String subject, String body) {
+        NotificationLog logEntry = new NotificationLog(delivery, to, RecipientRole.CUSTOMER, channel, eventType, subject, body);
+        logRepository.save(logEntry);
+        try {
+            if (channel == NotificationChannel.EMAIL) emailSender.send(to, subject, body);
+            else smsSender.send(to, body);
+            logEntry.markSent(Instant.now());
+        } catch (Exception ex) {
+            log.error("Failed to send {} {} to the recipient of delivery {}: {}", eventType, channel,
+                    delivery != null ? delivery.getId() : null, ex.getMessage());
+            logEntry.markFailed(ex.getMessage());
+        }
+        logRepository.save(logEntry);
+    }
+
+    /** The assigned courier's email address: their account email from the user directory. */
+    private String courierEmail(Delivery delivery) {
+        if (userDirectory == null || delivery == null || delivery.getCourier() == null) return null;
+        try {
+            return userDirectory.email(delivery.getCourier().getId()).filter(e -> !e.isBlank()).orElse(null);
+        } catch (RuntimeException ex) {
+            log.warn("Could not look up the courier's email for delivery {}: {}", delivery.getId(), ex.getMessage());
+            return null;
+        }
+    }
+
+    private void sendCourierEmail(CourierAssignedEvent event, Delivery delivery, CourierJob job, String courierEmail) {
+        String trk = event.trackingNumber();
+        String subject = "SwiftDrop: New delivery #" + trk + " assigned to you";
+        String body = job.emailHtml(Objects.toString(event.courierName(), "Courier"), trk, trackingLinks.courierDashboard());
+
+        NotificationLog logEntry = new NotificationLog(delivery, courierEmail, RecipientRole.COURIER,
+                NotificationChannel.EMAIL, "COURIER_ASSIGNED", subject, body);
+        logRepository.save(logEntry);
+        try {
+            emailSender.send(courierEmail, subject, body);
+            logEntry.markSent(Instant.now());
+        } catch (Exception ex) {
+            log.error("Failed to send assignment email to the courier for delivery {}: {}", event.deliveryId(), ex.getMessage());
+            logEntry.markFailed(ex.getMessage());
+        }
+        logRepository.save(logEntry);
+    }
+
+    /** What the courier needs to do the job: where to collect, where to deliver, what they carry. */
+    record CourierJob(String type, String pickupName, String pickupPhone, String pickupAddress,
+                      String dropName, String dropPhone, String dropAddress,
+                      int parcelCount, BigDecimal totalWeightKg, String instructions) {
+
+        static CourierJob of(CourierAssignedEvent event, Delivery delivery) {
+            if (delivery == null) {
+                return new CourierJob(null, null, null, null, null, null,
+                        event.destinationAddress(), 0, null, null);
+            }
+            DeliveryAddress pickup = delivery.getPickupAddress().orElse(null);
+            DeliveryAddress drop = delivery.getDestinationAddress().orElse(null);
+            List<Parcel> parcels = delivery.getParcels();
+            BigDecimal weight = parcels.stream().map(Parcel::getWeightKg).filter(Objects::nonNull)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            return new CourierJob(
+                    delivery.getDeliveryType() != null ? delivery.getDeliveryType().name() : null,
+                    pickup != null ? pickup.getContactName() : null,
+                    pickup != null ? pickup.getContactPhone() : null,
+                    address(pickup),
+                    drop != null ? drop.getContactName() : null,
+                    drop != null ? drop.getContactPhone() : null,
+                    drop != null ? address(drop) : event.destinationAddress(),
+                    parcels.size(),
+                    parcels.isEmpty() ? null : weight.stripTrailingZeros(),
+                    delivery.getSpecialInstructions());
+        }
+
+        private static String address(DeliveryAddress a) {
+            if (a == null) return null;
+            StringBuilder s = new StringBuilder();
+            for (String part : new String[] {a.getStreet(), a.getCity(), a.getDistrict(), a.getPostalCode()}) {
+                if (part != null && !part.isBlank()) s.append(s.isEmpty() ? "" : ", ").append(part.trim());
+            }
+            return s.isEmpty() ? null : s.toString();
+        }
+
+        private static String person(String name, String phone) {
+            boolean n = name != null && !name.isBlank();
+            boolean p = phone != null && !phone.isBlank();
+            if (n && p) return name.trim() + " (" + phone.trim() + ")";
+            if (n) return name.trim();
+            return p ? phone.trim() : null;
+        }
+
+        String parcelsText() {
+            if (parcelCount == 0) return null;
+            String count = parcelCount + (parcelCount == 1 ? " parcel" : " parcels");
+            return totalWeightKg != null ? count + ", " + totalWeightKg.toPlainString() + " kg" : count;
+        }
+
+        String sms(String trk) {
+            StringBuilder s = new StringBuilder("SwiftDrop: New delivery #").append(trk).append(" assigned to you");
+            if (type != null) s.append(" (").append(type).append(")");
+            s.append('.');
+            String from = person(pickupName, pickupPhone);
+            if (pickupAddress != null || from != null) {
+                s.append(" PICKUP: ").append(Objects.toString(pickupAddress, ""));
+                if (from != null) s.append(pickupAddress != null ? " - " : "").append(from);
+                s.append('.');
+            }
+            String to = person(dropName, dropPhone);
+            if (dropAddress != null || to != null) {
+                s.append(" DROP-OFF: ").append(Objects.toString(dropAddress, ""));
+                if (to != null) s.append(dropAddress != null ? " - " : "").append(to);
+                s.append('.');
+            }
+            if (parcelsText() != null) s.append(' ').append(parcelsText()).append('.');
+            if (instructions != null && !instructions.isBlank()) s.append(" Note: ").append(instructions.trim());
+            return s.toString();
+        }
+
+        String emailHtml(String courierName, String trk, String dashboardUrl) {
+            StringBuilder rows = new StringBuilder();
+            row(rows, "Tracking number", trk);
+            row(rows, "Delivery type", type);
+            row(rows, "Pickup address", pickupAddress);
+            row(rows, "Pickup contact", person(pickupName, pickupPhone));
+            row(rows, "Drop-off address", dropAddress);
+            row(rows, "Drop-off contact", person(dropName, dropPhone));
+            row(rows, "Parcels", parcelsText());
+            row(rows, "Special instructions", instructions);
+            return String.format("""
+                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
+                  <h2 style="color: #0f172a; margin-top: 0;">New delivery assigned</h2>
+                  <p>Hello <b>%s</b>,</p>
+                  <p>A new delivery has been assigned to you. Here are the details:</p>
+                  <table style="width: 100%%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">%s</table>
+                  <p><a href="%s" style="display: inline-block; padding: 12px 24px; background: #0f172a; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Open my deliveries</a></p>
+                  <p style="color: #94a3b8; font-size: 12px; margin-top: 30px;">SwiftDrop Courier Service</p>
+                </div>
+                """, escape(courierName), rows, dashboardUrl);
+        }
+
+        private static void row(StringBuilder rows, String label, String value) {
+            if (value == null || value.isBlank()) return;
+            rows.append("<tr><td style=\"padding: 8px 12px; background: #f8fafc; color: #64748b; width: 38%; border-bottom: 1px solid #e2e8f0;\">")
+                    .append(label).append("</td><td style=\"padding: 8px 12px; color: #0f172a; font-weight: bold; border-bottom: 1px solid #e2e8f0;\">")
+                    .append(escape(value)).append("</td></tr>");
+        }
     }
 
     /** In-app messages for a status change: the booking's owner (customer or merchant) and, if needed, staff. */
@@ -332,8 +563,9 @@ public class NotificationEventListener {
         logRepository.save(logEntry);
     }
 
-    /** Statuses the recipient hears about: the order was placed, it arrives today, it arrived, the attempt failed. */
-    private static final Set<String> RECIPIENT_STATUSES = Set.of("CONFIRMED", "OUT_FOR_DELIVERY", "DELIVERED", "FAILED");
+    /** Statuses the recipient hears about: placed, the courier's progress (picked up, in transit, arriving today), arrived, failed. */
+    private static final Set<String> RECIPIENT_STATUSES =
+            Set.of("CONFIRMED", "PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED", "FAILED");
 
     private static String metadata(DeliveryStatusChangedEvent event, String key) {
         Object value = event.metadata() != null ? event.metadata().get(key) : null;
@@ -368,6 +600,17 @@ public class NotificationEventListener {
                 headline = "A parcel is coming your way!";
                 message = "<b>" + sender + "</b> has sent you a parcel with SwiftDrop. We will let you know when it is out for delivery.";
             }
+            case "PICKED_UP" -> {
+                subject = "SwiftDrop: Your parcel #" + trk + " has been picked up";
+                headline = "Parcel picked up";
+                message = "Courier <b>" + courier + "</b> has collected your parcel from <b>" + sender + "</b>. It is on its way to you.";
+            }
+            case "IN_TRANSIT" -> {
+                String where = escape(Objects.toString(vars.get("description"), ""));
+                subject = "SwiftDrop: Your parcel #" + trk + " is in transit";
+                headline = "On the move";
+                message = "Your parcel is in transit" + (where.isBlank() ? "." : ": " + where);
+            }
             case "OUT_FOR_DELIVERY" -> {
                 subject = "SwiftDrop: Your parcel #" + trk + " arrives today";
                 headline = "Arriving today";
@@ -387,7 +630,15 @@ public class NotificationEventListener {
                 message = "We tried to deliver your parcel but could not complete the delivery. We will try again soon.";
             }
         }
-        String body = String.format("""
+        String body = recipientEmailHtml(color, headline, Objects.toString(vars.get("recipientName"), "there"), message, trk,
+                Objects.toString(vars.get("trackingUrl"), "#"));
+        deliver(delivery, recipientEmail, NotificationChannel.EMAIL, event.status(), subject, body);
+    }
+
+    /** The recipient's email layout. {@code messageHtml} is already escaped; the other values are escaped here. */
+    private static String recipientEmailHtml(String color, String headline, String recipientName, String messageHtml,
+                                             String trk, String trackingUrl) {
+        return String.format("""
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
               <h2 style="color: %s; margin-top: 0;">%s</h2>
               <p>Hello <b>%s</b>,</p>
@@ -399,20 +650,7 @@ public class NotificationEventListener {
               <p><a href="%s" style="display: inline-block; padding: 12px 24px; background: %s; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Track your parcel</a></p>
               <p style="color: #94a3b8; font-size: 12px; margin-top: 30px;">You are receiving this because a parcel is being sent to you with SwiftDrop.</p>
             </div>
-            """, color, headline, escape(Objects.toString(vars.get("recipientName"), "there")), message, escape(trk),
-                Objects.toString(vars.get("trackingUrl"), "#"), color);
-
-        NotificationLog logEntry = new NotificationLog(delivery, recipientEmail, RecipientRole.CUSTOMER,
-                NotificationChannel.EMAIL, event.status(), subject, body);
-        logRepository.save(logEntry);
-        try {
-            emailSender.send(recipientEmail, subject, body);
-            logEntry.markSent(Instant.now());
-        } catch (Exception ex) {
-            log.error("Failed to send recipient email for delivery {}: {}", event.deliveryId(), ex.getMessage());
-            logEntry.markFailed(ex.getMessage());
-        }
-        logRepository.save(logEntry);
+            """, color, headline, escape(recipientName), messageHtml, escape(trk), trackingUrl, color);
     }
 
     private void sendRecipientSms(DeliveryStatusChangedEvent event, Map<String, Object> vars, Delivery delivery, String recipientPhone) {
@@ -550,6 +788,8 @@ public class NotificationEventListener {
 
         return switch (status) {
             case "CONFIRMED" -> "SwiftDrop: A parcel #" + trackingNumber + " is on its way to you from " + customerName + "! Track live: " + trackingUrl;
+            case "PICKED_UP" -> "SwiftDrop: Courier " + courierName + " has picked up your parcel #" + trackingNumber + " from " + customerName + ". Track: " + trackingUrl;
+            case "IN_TRANSIT" -> "SwiftDrop: Your parcel #" + trackingNumber + " is in transit. Track: " + trackingUrl;
             case "OUT_FOR_DELIVERY" -> "SwiftDrop: Parcel #" + trackingNumber + " is out for delivery to you today with courier " + courierName + ". Track: " + trackingUrl;
             case "DELIVERED" -> "SwiftDrop: Parcel #" + trackingNumber + " has been delivered to your address! Enjoy your package.";
             case "FAILED" -> "SwiftDrop: Delivery attempt failed for parcel #" + trackingNumber + ". We will re-attempt delivery shortly. Track: " + trackingUrl;
