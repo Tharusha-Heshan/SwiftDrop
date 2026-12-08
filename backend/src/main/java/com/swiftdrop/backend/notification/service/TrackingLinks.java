@@ -30,6 +30,11 @@ public class TrackingLinks {
         return frontendUrl + "/track/" + encode(trackingNumber);
     }
 
+    /** The courier's own dashboard, where assigned deliveries are listed. */
+    public String courierDashboard() {
+        return frontendUrl + "/courier/dashboard";
+    }
+
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
