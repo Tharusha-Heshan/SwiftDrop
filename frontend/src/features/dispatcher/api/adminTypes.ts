@@ -54,7 +54,8 @@ export interface CourierApprovalProfileInput {
   phoneNumber: string;
   vehicleType: string;
   vehicleNumber: string;
-  assignedZone: string;
+  /** A delivery zone's id (DeliveryZone.id); null leaves the courier Unassigned. */
+  zoneId: number | null;
 }
 
 export interface CourierDecisionResult {
@@ -113,6 +114,16 @@ export interface DeliveryZone {
 }
 
 export type DeliveryZoneInput = Omit<DeliveryZone, 'id'>;
+
+/** A courier's delivery zone (GET /api/couriers/me/profiles). Couriers without a courier profile aren't listed. */
+export interface CourierZone {
+  /** The courier's auth id; matches CourierWorkload.userId (findCourierZone() in lib/zones.ts). */
+  userId: string;
+  zoneId: number | null;
+  zoneCode: string | null;
+  /** The zone's name, or "Unassigned". */
+  zoneName: string;
+}
 
 /**
  * The tariff CustomerPricingService quotes with (swiftdrop.customer.pricing.* settings), in LKR except includedKm.

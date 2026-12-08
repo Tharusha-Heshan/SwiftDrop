@@ -1,5 +1,6 @@
 package com.swiftdrop.backend.dispatcher.service;
 
+import com.swiftdrop.backend.dispatcher.ZoneDirectory;
 import com.swiftdrop.backend.dispatcher.dto.DeliveryZoneRequest;
 import com.swiftdrop.backend.dispatcher.dto.DeliveryZoneResponse;
 import com.swiftdrop.backend.dispatcher.entity.DeliveryZone;
@@ -14,17 +15,19 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
  * Delivery zones: named groups of districts. Rules: code 2 to 4 letters (stored in capitals) and unique; only the 25
- * Sri Lankan districts; each district in one zone at most. Zones don't change prices or bookings yet.
+ * Sri Lankan districts; each district in one zone at most. Couriers are tied to a zone (courier_profile.zone_id, read
+ * through {@link ZoneDirectory}); zones don't change prices or bookings yet.
  */
 @Service
 @Transactional
-public class DeliveryZoneService {
+public class DeliveryZoneService implements ZoneDirectory {
 
     /** Sri Lanka's 25 districts, by province (the order the admin page shows them in). */
     static final List<String> DISTRICTS = List.of(
@@ -53,6 +56,22 @@ public class DeliveryZoneService {
     @Transactional(readOnly = true)
     public List<DeliveryZoneResponse> list() {
         return zones.findAllByOrderByNameAscIdAsc().stream().map(DeliveryZoneService::response).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<Zone> find(Long zoneId) {
+        return zoneId == null ? Optional.empty() : zones.findById(zoneId).map(DeliveryZoneService::zone);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<Long, Zone> all() {
+        return zones.findAll().stream().collect(Collectors.toMap(DeliveryZone::getId, DeliveryZoneService::zone));
+    }
+
+    private static Zone zone(DeliveryZone zone) {
+        return new Zone(zone.getId(), zone.getName(), zone.getCode(), zone.isActive());
     }
 
     public DeliveryZoneResponse create(DeliveryZoneRequest request) {

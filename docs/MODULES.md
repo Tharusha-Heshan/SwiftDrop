@@ -16,7 +16,7 @@ The backend is one app made of **modules** (one folder each under `com.swiftdrop
 | customer | `entity`, the `CustomerStatusChange` event | dispatcher, merchant, notification |
 | merchant | `entity` (Merchant), the `MerchantStatusChange` event | notification |
 | pricing | `Tariff`, `TariffSource` (its base package) | customer |
-| dispatcher | nothing yet | |
+| dispatcher | `ZoneDirectory` (its base package) | courier |
 | notification | nothing (it only listens) | |
 | shared, security | everything (open) | all |
 

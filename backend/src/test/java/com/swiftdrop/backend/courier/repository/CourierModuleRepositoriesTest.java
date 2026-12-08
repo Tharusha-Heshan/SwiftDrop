@@ -8,6 +8,7 @@ import com.swiftdrop.backend.customer.entity.Customer;
 import com.swiftdrop.backend.customer.entity.Delivery;
 import com.swiftdrop.backend.customer.entity.DeliveryStatus;
 import com.swiftdrop.backend.customer.entity.DeliveryType;
+import com.swiftdrop.backend.dispatcher.entity.DeliveryZone;
 import com.swiftdrop.backend.identity.entity.AppUser;
 import com.swiftdrop.backend.identity.entity.TestPeople;
 import jakarta.persistence.EntityManager;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -66,17 +68,19 @@ class CourierModuleRepositoriesTest {
 
     @Test
     void courierProfileRepository_savesAndFindsByUserIdAndZone() {
-        CourierProfile profile = new CourierProfile(courierUser, "+94779876543", "MOTORCYCLE", "Colombo Central");
+        DeliveryZone colombo = new DeliveryZone("Colombo Central", "CC", Set.of("Colombo"), true);
+        em.persist(colombo);
+        CourierProfile profile = new CourierProfile(courierUser, "+94779876543", "MOTORCYCLE", colombo.getId(), colombo.getName());
         courierProfiles.save(profile);
         em.flush();
 
         Optional<CourierProfile> found = courierProfiles.findByUserId(courierUser.getId());
         assertThat(found).isPresent();
         assertThat(found.get().getVehicleType()).isEqualTo("MOTORCYCLE");
-        assertThat(found.get().getAssignedZone()).isEqualTo("Colombo Central");
+        assertThat(found.get().getZoneId()).isEqualTo(colombo.getId());
         assertThat(found.get().isActive()).isTrue();
 
-        List<CourierProfile> inZone = courierProfiles.findByAssignedZoneIgnoreCaseAndActiveTrue("colombo central");
+        List<CourierProfile> inZone = courierProfiles.findByZoneIdAndActiveTrue(colombo.getId());
         assertThat(inZone).hasSize(1);
         assertThat(inZone.get(0).getUserId()).isEqualTo(courierUser.getId());
 

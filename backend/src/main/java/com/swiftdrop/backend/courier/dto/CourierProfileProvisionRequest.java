@@ -17,12 +17,12 @@ public record CourierProfileProvisionRequest(
         @Size(max = 50, message = "Vehicle type must not exceed 50 characters")
         String vehicleType,
 
-        @Size(max = 100, message = "Assigned zone must not exceed 100 characters")
-        String assignedZone,
+        /** A delivery zone id (GET /api/admin/zones). Null leaves the zone as it is. */
+        Long zoneId,
 
         Boolean active
 ) {
-    public CourierProfileProvisionRequest(String phoneNumber, String vehicleType, String assignedZone) {
-        this(phoneNumber, vehicleType, assignedZone, null);
+    public CourierProfileProvisionRequest(String phoneNumber, String vehicleType, Long zoneId) {
+        this(phoneNumber, vehicleType, zoneId, null);
     }
 }

@@ -4,21 +4,29 @@ import {
   decideCourierApplication,
   listCourierApplications,
   listCourierProfiles,
+  listCourierZones,
+  listZones,
   provisionApprovedCourierProfile,
+  saveCourierWorkProfile,
+  updateCourierProfile,
 } from '../api/adminApi';
 import type {
   CourierApplication,
   CourierApplicationStatus,
   CourierApprovalProfileInput,
   CourierProfile,
+  CourierZone,
+  DeliveryZone,
 } from '../api/adminTypes';
 import { ToneBadge, type Tone } from '../components/Badges';
 import { PageHeader } from '../components/DispatcherLayout';
+import { Dropdown } from '../components/Dropdown';
 import { FormDialog, ReasonField } from '../components/FormDialog';
 import { EmptyState, LoadError } from '../components/States';
 import { courierApplicationStatusLabels, formatDateTime } from '../lib/format';
 import { useDispatchData } from '../lib/useDispatchData';
 import { useToast } from '../lib/useToast';
+import { courierZoneLabel, findCourierZone, zonesByCourier } from '../lib/zones';
 import styles from '../components/Dispatcher.module.css';
 
 const statusTones: Record<CourierApplicationStatus, Tone> = {
@@ -34,12 +42,28 @@ function ApplicationStatusBadge({ status }: { status: CourierApplicationStatus }
 
 type PendingAction = { application: CourierApplication; action: 'APPROVE' | 'REJECT' | 'PROVISION' };
 
+/**
+ * The active zone the applicant's free-text preferred zone points at, if any: a zone's name or code, else a zone
+ * holding a district the text names (e.g. "Colombo 03" → the zone with Colombo).
+ */
+function suggestedZone(preferred: string, zones: readonly DeliveryZone[]): number | null {
+  const text = preferred.trim().toLowerCase();
+  if (!text) return null;
+  const active = zones.filter((z) => z.active);
+  const exact = active.find((z) => z.name.toLowerCase() === text || z.code.toLowerCase() === text);
+  if (exact) return exact.id;
+  const byDistrict = active.find((z) => z.districts.some((d) => text.includes(d.toLowerCase())));
+  return byDistrict?.id ?? null;
+}
+
 function DecisionDialog({
   pending,
+  zones,
   onClose,
   onSaved,
 }: {
   pending: PendingAction;
+  zones: readonly DeliveryZone[];
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
@@ -50,8 +74,12 @@ function DecisionDialog({
     phoneNumber: app.phoneNumber || '',
     vehicleType: app.vehicleType || 'Motorcycle',
     vehicleNumber: app.vehicleNumber || '',
-    assignedZone: app.preferredZone || '',
+    zoneId: suggestedZone(app.preferredZone, zones),
   });
+  const zoneOptions = [
+    { value: '', label: 'Unassigned (not dispatchable yet)' },
+    ...zones.filter((z) => z.active).map((z) => ({ value: String(z.id), label: `${z.name} (${z.code})` })),
+  ];
 
   const isApprove = action === 'APPROVE';
   const isProvision = action === 'PROVISION';
@@ -140,12 +168,11 @@ function DecisionDialog({
             />
           </label>
           <label className={styles.field}>
-            <span>Assigned zone</span>
-            <input
-              maxLength={100}
-              placeholder="Colombo"
-              value={profile.assignedZone}
-              onChange={(e) => setProfile((p) => ({ ...p, assignedZone: e.target.value }))}
+            <span>Delivery zone{app.preferredZone ? ` (applicant prefers ${app.preferredZone})` : ''}</span>
+            <Dropdown
+              value={profile.zoneId === null ? '' : String(profile.zoneId)}
+              options={zoneOptions}
+              onChange={(v) => setProfile((p) => ({ ...p, zoneId: v ? Number(v) : null }))}
             />
           </label>
         </div>
@@ -164,30 +191,150 @@ function DecisionDialog({
 async function loadCourierApprovalsData(): Promise<{
   applications: CourierApplication[];
   couriers: CourierProfile[];
+  zones: DeliveryZone[];
+  /** Null when they couldn't be read (then the Zone column says so instead of "No courier profile"). */
+  courierZones: CourierZone[] | null;
 }> {
-  const [applications, couriers] = await Promise.all([
+  const [applications, couriers, zones, courierZones] = await Promise.all([
     listCourierApplications(),
     listCourierProfiles().catch(() => [] as CourierProfile[]),
+    listZones().catch(() => [] as DeliveryZone[]),
+    listCourierZones().catch(() => null),
   ]);
-  return { applications, couriers };
+  return { applications, couriers, zones, courierZones };
 }
 
-function hasCourierProfile(app: CourierApplication, couriers: readonly CourierProfile[]): boolean {
+function isApplicantsCourier(app: CourierApplication, courier: CourierProfile): boolean {
   const email = app.applicantEmail.trim().toLowerCase();
-  return couriers.some(
-    (c) => (app.userId && c.userId === app.userId) || (email && c.email.trim().toLowerCase() === email),
+  return Boolean((app.userId && courier.userId === app.userId) || (email && courier.email.trim().toLowerCase() === email));
+}
+
+/** A reviewed application, a courier, or an approved application with its courier. */
+interface ReviewedRow {
+  key: string;
+  application?: CourierApplication;
+  courier?: CourierProfile;
+}
+
+/**
+ * Every reviewed application (newest first), then every courier no approved application leads to (by name), so all
+ * couriers can be edited here. A courier goes with their newest approved application only.
+ */
+function reviewedRows(applications: readonly CourierApplication[], couriers: readonly CourierProfile[]): ReviewedRow[] {
+  const linked = new Set<number>();
+  const rows: ReviewedRow[] = applications
+    .filter((a) => a.status !== 'PENDING')
+    .map((app) => {
+      const courier = app.status === 'APPROVED'
+        ? couriers.find((c) => !linked.has(c.courierId) && isApplicantsCourier(app, c))
+        : undefined;
+      if (courier) linked.add(courier.courierId);
+      return { key: app.applicationId, application: app, courier };
+    });
+  for (const courier of couriers) {
+    if (!linked.has(courier.courierId)) rows.push({ key: `courier-${courier.courierId}`, courier });
+  }
+  return rows;
+}
+
+/**
+ * Edits a courier: phone and vehicle in the dispatcher's courier list, and their work profile (phone, vehicle, zone)
+ * in the Courier Portal. Saving creates the work profile when the courier has none yet.
+ */
+function EditCourierDialog({
+  courier,
+  zone,
+  zones,
+  onClose,
+  onSaved,
+}: {
+  courier: CourierProfile;
+  /** Their zone row; undefined without a work profile. */
+  zone: CourierZone | undefined;
+  zones: readonly DeliveryZone[];
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [phoneNumber, setPhoneNumber] = useState(courier.phoneNumber);
+  const [vehicleType, setVehicleType] = useState(courier.vehicleType ?? '');
+  const [vehicleNumber, setVehicleNumber] = useState(courier.vehicleNumber ?? '');
+  const [zoneId, setZoneId] = useState(zone?.zoneId == null ? '' : String(zone.zoneId));
+  const zoneOptions = [
+    { value: '', label: 'Unassigned (not dispatchable yet)' },
+    // Inactive zones can't take couriers, but the current one stays listed so the dialog shows it
+    ...zones.filter((z) => z.active || z.id === zone?.zoneId)
+      .map((z) => ({ value: String(z.id), label: `${z.name} (${z.code})${z.active ? '' : ' · inactive'}` })),
+  ];
+  const label = courier.name || courier.email || 'Courier';
+
+  return (
+    <FormDialog
+      title="Edit courier"
+      subtitle={courier.email ? `${label} · ${courier.email}` : label}
+      submitLabel="Save courier"
+      canSubmit={phoneNumber.trim().length > 0}
+      onClose={onClose}
+      onSubmit={async () => {
+        await updateCourierProfile(courier.courierId, {
+          phoneNumber,
+          vehicleType,
+          vehicleNumber,
+          availability: courier.availability,
+        });
+        await saveCourierWorkProfile(
+          courier,
+          { phoneNumber, vehicleType, zoneId: zoneId ? Number(zoneId) : null },
+          zone?.zoneId,
+        );
+        onSaved(`${label}'s details are saved.`);
+      }}
+    >
+      {!zone && (
+        <p className={styles.infoBox}>
+          {label} has no work profile in the Courier Portal yet, so they have no zone. Saving creates it.
+        </p>
+      )}
+      <div className={styles.formGrid}>
+        <label className={styles.field}>
+          <span>Phone number</span>
+          <input type="tel" maxLength={20} placeholder="0771234567" value={phoneNumber}
+            onChange={(e) => setPhoneNumber(e.target.value)} />
+        </label>
+        <label className={styles.field}>
+          <span>Vehicle type</span>
+          <input list="courier-edit-vehicle-types" maxLength={30} placeholder="Motorcycle" value={vehicleType}
+            onChange={(e) => setVehicleType(e.target.value)} />
+          <datalist id="courier-edit-vehicle-types">
+            {COURIER_VEHICLE_TYPES.map((type) => (
+              <option key={type} value={type} />
+            ))}
+          </datalist>
+        </label>
+        <label className={styles.field}>
+          <span>Vehicle number</span>
+          <input maxLength={30} placeholder="WP ABC-1234" value={vehicleNumber}
+            onChange={(e) => setVehicleNumber(e.target.value)} />
+        </label>
+        <label className={styles.field}>
+          <span>Delivery zone</span>
+          <Dropdown value={zoneId} options={zoneOptions} onChange={setZoneId} />
+        </label>
+      </div>
+    </FormDialog>
   );
 }
 
 export function CourierApprovalsPage() {
   const { data, error, loading, reload } = useDispatchData(loadCourierApprovalsData, []);
   const [pending, setPending] = useState<PendingAction>();
+  const [editing, setEditing] = useState<CourierProfile>();
   const { showToast, toast } = useToast();
 
   const applications = data?.applications;
   const couriers = data?.couriers ?? [];
+  const courierZones = zonesByCourier(data?.courierZones ?? undefined);
   const waiting = applications?.filter((a) => a.status === 'PENDING') ?? [];
-  const reviewed = applications?.filter((a) => a.status !== 'PENDING') ?? [];
+  const reviewed = reviewedRows(applications ?? [], couriers);
 
   return (
     <>
@@ -271,14 +418,15 @@ export function CourierApprovalsPage() {
         ))}
       </div>
 
-      <h2 className={styles.sectionTitle}>Reviewed</h2>
+      <h2 className={styles.sectionTitle}>Reviewed and couriers</h2>
       <div className={styles.tableCard} aria-busy={loading}>
         <div className={styles.tableScroll}>
           <table className={styles.table}>
             <thead>
               <tr>
-                <th scope="col">Applicant</th>
+                <th scope="col">Courier</th>
                 <th scope="col">Vehicle &amp; Phone</th>
+                <th scope="col">Zone</th>
                 <th scope="col">Decided</th>
                 <th scope="col">Status</th>
                 <th scope="col">Note</th>
@@ -286,37 +434,55 @@ export function CourierApprovalsPage() {
               </tr>
             </thead>
             <tbody>
-              {reviewed.map((app) => {
-                const needsProfile = app.status === 'APPROVED' && !hasCourierProfile(app, couriers);
+              {reviewed.map(({ key, application: app, courier }) => {
+                const needsProfile = app?.status === 'APPROVED' && !courier;
+                const zone = courier ? findCourierZone(courierZones, courier) : undefined;
+                // A courier's current details win over what they wrote in the application
+                const vehicleType = courier ? courier.vehicleType : app?.vehicleType;
+                const vehicleNumber = courier ? courier.vehicleNumber : app?.vehicleNumber;
+                const phone = courier ? courier.phoneNumber : app?.phoneNumber;
                 return (
-                  <tr key={app.applicationId}>
+                  <tr key={key}>
                     <td>
-                      <strong>{app.applicantName || 'Courier Applicant'}</strong>
-                      <small className={styles.cellSub}>{app.applicantEmail || app.userId}</small>
+                      <strong>{courier?.name || app?.applicantName || 'Courier Applicant'}</strong>
+                      <small className={styles.cellSub}>{courier?.email || app?.applicantEmail || courier?.userId || app?.userId}</small>
                     </td>
                     <td>
-                      {app.vehicleType || '—'}
-                      {app.vehicleNumber ? ` · ${app.vehicleNumber}` : ''}
-                      <small className={styles.cellSub}>{app.phoneNumber || 'No phone'}</small>
+                      {vehicleType || '—'}
+                      {vehicleNumber ? ` · ${vehicleNumber}` : ''}
+                      <small className={styles.cellSub}>{phone || 'No phone'}</small>
                     </td>
-                    <td className={styles.dateCell}>{app.decidedAt ? formatDateTime(app.decidedAt) : '—'}</td>
                     <td>
-                      <ApplicationStatusBadge status={app.status} />
-                      {needsProfile && (
-                        <small className={styles.cellSub}>Not in Couriers list yet</small>
+                      {!courier || !data?.courierZones ? (
+                        <span className={styles.muted}>—</span>
+                      ) : zone?.zoneId != null ? (
+                        courierZoneLabel(zone)
+                      ) : (
+                        <span className={styles.muted}>{courierZoneLabel(zone)}</span>
                       )}
                     </td>
+                    <td className={styles.dateCell}>{app?.decidedAt ? formatDateTime(app.decidedAt) : '—'}</td>
+                    <td>
+                      {app ? <ApplicationStatusBadge status={app.status} /> : <ToneBadge tone="blue">Courier</ToneBadge>}
+                      {needsProfile && <small className={styles.cellSub}>Not in Couriers list yet</small>}
+                      {!app && <small className={styles.cellSub}>Added without an application</small>}
+                    </td>
                     <td className={styles.reasonCell}>
-                      {app.reason ?? app.additionalNote ?? <span className={styles.muted}>—</span>}
+                      {app?.reason ?? app?.additionalNote ?? <span className={styles.muted}>—</span>}
                     </td>
                     <td className={styles.actionCell}>
-                      {needsProfile && (
+                      {needsProfile && app && (
                         <button
                           className={styles.primaryButton}
                           type="button"
                           onClick={() => setPending({ application: app, action: 'PROVISION' })}
                         >
                           Add to Couriers
+                        </button>
+                      )}
+                      {courier && (
+                        <button className={styles.secondaryButton} type="button" onClick={() => setEditing(courier)}>
+                          Edit
                         </button>
                       )}
                     </td>
@@ -327,15 +493,28 @@ export function CourierApprovalsPage() {
           </table>
         </div>
         {data && reviewed.length === 0 && (
-          <EmptyState icon="truck" title="No decisions yet">
-            Approved, rejected, and withdrawn courier applications are listed here.
+          <EmptyState icon="truck" title="No decisions or couriers yet">
+            Approved, rejected, and withdrawn courier applications, and every courier, are listed here.
           </EmptyState>
         )}
       </div>
 
+      {editing && (
+        <EditCourierDialog
+          courier={editing}
+          zone={findCourierZone(courierZones, editing)}
+          zones={data?.zones ?? []}
+          onClose={() => setEditing(undefined)}
+          onSaved={(message) => {
+            setEditing(undefined);
+            showToast(message);
+          }}
+        />
+      )}
       {pending && (
         <DecisionDialog
           pending={pending}
+          zones={data?.zones ?? []}
           onClose={() => setPending(undefined)}
           onSaved={(message) => {
             setPending(undefined);

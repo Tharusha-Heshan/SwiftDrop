@@ -275,6 +275,13 @@
 .dangerButton:hover:not(:disabled) { background: var(--tone-red-bg); }
 .primaryButton:active:not(:disabled), .secondaryButton:active:not(:disabled), .dangerButton:active:not(:disabled) { transform: scale(0.98); }
 .primaryButton:disabled, .secondaryButton:disabled, .dangerButton:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; }
+/* A small text button inside a table cell (e.g. Courier Workloads: Change zone) */
+.linkButton {
+  display: block; margin-top: 0.3rem; padding: 0; border: 0; background: none; cursor: pointer;
+  color: #8a6420; font: inherit; font-size: 0.78rem; font-weight: 650; text-decoration: underline; text-underline-offset: 2px;
+}
+.linkButton:hover { color: #6b4c12; }
+.linkButton:focus-visible { outline: none; box-shadow: var(--d-focus); border-radius: 4px; }
 .textLink { color: var(--d-gold-deep); font-weight: 700; text-decoration: none; }
 .textLink:hover { text-decoration: underline; }
 

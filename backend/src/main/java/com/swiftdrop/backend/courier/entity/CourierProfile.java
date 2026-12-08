@@ -42,9 +42,19 @@ public class CourierProfile {
     @Column(name = "vehicle_type", nullable = false, length = 50)
     private String vehicleType;
 
-    /** Operational zone e.g. "Colombo Central", "Kurunegala North" */
+    /**
+     * The delivery zone (dispatcher module's delivery_zone, by id; looked up through ZoneDirectory).
+     * Null means Unassigned: such couriers are not eligible for dispatch.
+     */
+    @Column(name = "zone_id")
+    private Long zoneId;
+
+    /**
+     * A copy of the zone's name ("Unassigned" without a zone) for branches that still read assigned_zone (see V26).
+     * Never read by this code: zoneId is the truth.
+     */
     @Column(name = "assigned_zone", nullable = false, length = 100)
-    private String assignedZone;
+    private String zoneNameCopy = "Unassigned";
 
     @Column(nullable = false)
     private boolean active = true;
@@ -61,11 +71,12 @@ public class CourierProfile {
         // for JPA
     }
 
-    public CourierProfile(AppUser user, String phoneNumber, String vehicleType, String assignedZone) {
+    /** {@code zoneName} is the zone's name, for the assigned_zone copy (ignored when zoneId is null). */
+    public CourierProfile(AppUser user, String phoneNumber, String vehicleType, Long zoneId, String zoneName) {
         this.user = user;
         this.phoneNumber = phoneNumber;
         this.vehicleType = vehicleType;
-        this.assignedZone = assignedZone;
+        setZone(zoneId, zoneName);
         this.active = true;
     }
 
@@ -97,12 +108,14 @@ public class CourierProfile {
         this.vehicleType = vehicleType;
     }
 
-    public String getAssignedZone() {
-        return assignedZone;
+    public Long getZoneId() {
+        return zoneId;
     }
 
-    public void setAssignedZone(String assignedZone) {
-        this.assignedZone = assignedZone;
+    /** Moves the courier to a zone (null: Unassigned); {@code zoneName} fills the assigned_zone copy. */
+    public void setZone(Long zoneId, String zoneName) {
+        this.zoneId = zoneId;
+        this.zoneNameCopy = zoneId == null || zoneName == null ? "Unassigned" : zoneName;
     }
 
     public boolean isActive() {
